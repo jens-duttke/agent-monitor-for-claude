@@ -63,31 +63,37 @@ const SEARCH_MATCHES = [
 
 const SELECT_FOCUS = `selectSession(rowKey(state.last.sessions.find((s) => s.session_id === ${JSON.stringify(FOCUS_SESSION)})), false)`;
 
+// A minute of resource readings at once, so the load curves are drawn out
+// wherever the scene shows them (the Load grouping, the details, the graph).
+const FILL_USAGE = `(() => {
+    for (let index = 0; index < 60; index++) {
+        applyUsageReport(window.__MOCK_RESOURCE_USAGE__.report());
+    }
+    render(state.last);
+})()`;
+
 const SCENES = {
     async overview(page) {
         await page.open({}, 1440, 900);
+        await page.run(FILL_USAGE);
         await page.run(SELECT_FOCUS);
         await page.shot('overview');
     },
     async graph(page) {
         await page.open({ 'amc-group': 'graph', 'amc-list-width': JSON.stringify({ graph: 1200 }) }, 1760, 960);
+        await page.run(FILL_USAGE);
         await page.run(SELECT_FOCUS);
         await page.shot('graph');
     },
     async load(page) {
         await page.open({ 'amc-group': 'load', 'amc-list-width': JSON.stringify({ load: 1100 }) }, 1760, 960);
-        // A minute of readings at once, so the curves are drawn out.
-        await page.run(`(() => {
-            for (let index = 0; index < 60; index++) {
-                applyUsageReport(window.__MOCK_RESOURCE_USAGE__.report());
-            }
-            render(state.last);
-        })()`);
+        await page.run(FILL_USAGE);
         await page.run(SELECT_FOCUS);
         await page.shot('load');
     },
     async search(page) {
         await page.open({}, 1440, 900);
+        await page.run(FILL_USAGE);
         await page.run(`(() => {
             const input = document.getElementById('search-input');
             input.focus();

@@ -2,7 +2,7 @@
 
 A local desktop window that shows every running Claude Code agent at a glance - grouped by project, with each agent's live status: working, waiting for you, blocked on a permission prompt, or finished.
 
-![The Agent Monitor window: running Claude Code agents sorted into Needs you, Stopped and Running, each with its status, what it is doing and its cost; beside the list, the details of the selected agent with its cost, context, processes, subagents, plan, worked time and background tasks](docs/images/overview.png)
+![The Agent Monitor window: running Claude Code agents sorted into Needs you, Stopped and Running, each with its status, what it is doing and its cost; beside the list, the details of the selected agent with its cost, context, processes, subagents, plan, worked time, load curves and background tasks](docs/images/overview.png)
 
 ## Features
 
@@ -27,7 +27,7 @@ Select a session to see its details beside the list:
 
 Buttons switch to the session's window, copy its session ID, show its transcript or scratchpad in your file manager, or copy the `claude attach` command of a background agent. Drag the line between list and details to resize them. Below 800 pixels, the details replace the list; *Esc* goes back.
 
-![The Agent Monitor window: running Claude Code agents sorted into Needs you, Stopped and Running, each with its status, what it is doing and its cost; beside the list, the details of the selected agent with its cost, context, processes, subagents, plan, worked time and background tasks](docs/images/overview.png)
+![The Agent Monitor window: running Claude Code agents sorted into Needs you, Stopped and Running, each with its status, what it is doing and its cost; beside the list, the details of the selected agent with its cost, context, processes, subagents, plan, worked time, load curves and background tasks](docs/images/overview.png)
 
 ### Search
 One field finds sessions by title, project, branch or session ID while you type, and by transcript content a moment later. Each entry shows its first hit; the details show up to five. Match case, whole word and regular expression are supported. *Ctrl+K* focuses the field, *Esc* clears it. The search covers the open sections; if nothing matches, it offers to widen the search. See [PRIVACY.md](PRIVACY.md) for what it reads.
