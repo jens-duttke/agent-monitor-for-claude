@@ -68,7 +68,8 @@ All reads are local and read-only. The paths below are under `~/.claude/` (or `C
 | `.last-update-result.json` | Whether Claude Code's last self-update succeeded, and its version. |
 | `settings.json` | The default effort level. |
 | `plugins/` manifests | The program each installed plugin runs as a language or MCP server, to tell such a server from a tool the session runs. |
-| Process table (`/proc` on Linux) | Process ids, parent ids, names and start times, to tell live sessions from ended ones. The program a session's direct child runs (the first word of its command line, and for an interpreter such as `python` or `node` the script it runs), to recognise a plugin's server. CPU and memory for the selected session's processes. |
+| Process table (`/proc` on Linux) | Process ids, parent ids, names and start times, to tell live sessions from ended ones. The program a session's direct child runs (the first word of its command line, and for an interpreter such as `python` or `node` the script it runs), to recognise a plugin's server. CPU, memory and read/write counters of every process, to show what each session and the rest of the machine use (see [Load](#on-demand-reads)). |
+| System counters | Total CPU time, memory in use, disk transfers and per-adapter network traffic of the machine. GPU use per process: the `GPU Engine` and `GPU Process Memory` performance counters on Windows; on Linux the GPU usage the driver writes to `/proc/<pid>/fdinfo` for a session's own processes, and `gpu_busy_percent` in `/sys/class/drm`. Disk transfers per process on Linux come from `/proc/<pid>/io`, read for a session's own processes. |
 | Window titles | Compared in memory to find the window to raise when you click a session. Not stored. |
 | Claude Desktop's `claude_desktop_config.json` and `claude-code-sessions/**/local_*.json` (Windows) | Your Desktop groups: their names, which sessions belong to them, their order and whether they are collapsed, and which sessions you pinned; per session only its Claude Code session id, whether it is archived, and the id of the session it was started or forked from. Read only, never written. |
 | `agent-monitor-settings.json` | The app's own settings (see [What it writes](#what-it-writes)). An older copy in `~/.claude/` is still read. |
@@ -104,6 +105,10 @@ These run only when you use the feature:
 - **Process details** - when you select a background process, its command line, program, working
   directory and start time are read. This works only for processes started by a listed session. A
   command line can contain secrets passed to the program; it is only shown in the window.
+- **Load** - every two seconds the app reads the CPU, memory, GPU and transfer counters listed
+  above and adds them up per session. For a process tree whose starting process has ended (Windows
+  only), the working directory and command line of the tree's first process are read, so the tree
+  can be named and matched to a session; they are only shown in the window.
 - **Older sessions** - opening the *Older* section reads the transcripts of past sessions within the
   selected time window (24 hours by default).
 - **Git** - see [Programs it runs](#programs-it-runs).
@@ -199,7 +204,7 @@ grep -rni "credential" agent_monitor_for_claude/ --exclude-dir=__pycache__
 
 # Disk writes - the settings file (settings.py), the session deletion (session_delete.py), the Linux
 # lock file (platforms/instance_linux.py) and the console for --verbose (platforms/win32.py, CONOUT$)
-grep -rnE "write_text|write_bytes|open\([^)]*['\"][wax]|os\.open|os\.write|os\.ftruncate|\.unlink\(|shutil\.rmtree|os\.remove|\.mkdir\(" agent_monitor_for_claude/ --exclude-dir=__pycache__
+grep -rnE "\.write_(text|bytes)\(|open\([^)]*['\"][wax]|os\.open|os\.write|os\.ftruncate|\.unlink\(|shutil\.rmtree|os\.remove|\.mkdir\(" agent_monitor_for_claude/ --exclude-dir=__pycache__
 
 # Dynamic code - only regular expressions' .exec() calls and two comments
 grep -rnE "\b(eval|exec)\s*\(|__import__|b64decode" agent_monitor_for_claude/ --exclude-dir=__pycache__

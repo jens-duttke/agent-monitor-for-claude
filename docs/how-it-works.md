@@ -11,7 +11,7 @@ Under the Claude config directory (`CLAUDE_CONFIG_DIR`, or `~/.claude/`):
 - **Subagents** - `projects/<project-slug>/<session-id>/subagents/`, one transcript and one `meta.json` per subagent.
 - **Model catalog** - `cache/model-catalog/*.json`, for each model's context window size. Without it, the context is shown as a token count only.
 - **Last self-update** - `.last-update-result.json`, to tell when a restart would bring a newer Claude Code.
-- **Process list** - shows whether a session's process is alive, whether it has child processes (a tool running), and which application hosts it.
+- **Process list** - shows whether a session's process is alive, whether it has child processes (a tool running), which application hosts it, and what its processes use (see [Load](#load)).
 
 On Windows, from Claude Desktop's own folder (`%LOCALAPPDATA%\Claude-Data\claude_<id>\` for the Microsoft Store install, else `%APPDATA%\Claude\`), read only:
 
@@ -86,6 +86,16 @@ A background agent (`claude --bg`) has no window. Its details offer the `claude 
 On Windows, Claude Code sessions running inside WSL distributions are listed too, with the distribution as their host. The app reads their files over `\\wsl.localhost\<distro>\` - only for distributions listed by `wsl.exe --list --running --quiet`, so a stopped distribution is never started. That command runs only while a WSL virtual machine is running.
 
 The `wsl` setting turns this off (see [configuration.md](configuration.md)).
+
+## Load
+
+Every two seconds the app reads the CPU time, memory and read/write counters of every process, and adds them up over each session's process tree: the session's own process and everything it started. CPU is shown as a share of the whole machine, as in the Task Manager. Memory is the private working set on Windows and the resident memory on Linux. I/O on Windows counts every read and write of the processes - files, pipes and network - and on Linux only what reaches the disk.
+
+GPU use comes from the `GPU Engine` and `GPU Process Memory` performance counters on Windows. On Linux it comes from the usage the GPU driver writes per process (amdgpu, Intel and others; not NVIDIA's proprietary driver), so the GPU column stays empty there with that driver.
+
+On Windows, a process keeps the id of its parent after the parent has ended, so the tree a cancelled or timed-out command left running is reachable from no session. Such a tree is listed as orphaned, with the folder and command line of its first process. Its session is the one whose id appears in that command line, else the one whose folder holds the tree's folder. On Linux, an orphan is handed to another parent by the system, so no tree is listed as orphaned.
+
+Network traffic is read per adapter. The system does not split it by process without administrator rights.
 
 ## Git
 

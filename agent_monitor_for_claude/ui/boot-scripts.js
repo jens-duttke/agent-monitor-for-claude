@@ -20,6 +20,7 @@
         'header.js',
         'menu.js',
         'proc-panel.js',
+        'usage.js',
         'dialogs.js',
         'settings.js',
         'filters.js',

@@ -74,6 +74,18 @@ const SCENES = {
         await page.run(SELECT_FOCUS);
         await page.shot('graph');
     },
+    async load(page) {
+        await page.open({ 'amc-group': 'load', 'amc-list-width': JSON.stringify({ load: 1100 }) }, 1760, 960);
+        // A minute of readings at once, so the curves are drawn out.
+        await page.run(`(() => {
+            for (let index = 0; index < 60; index++) {
+                applyUsageReport(window.__MOCK_RESOURCE_USAGE__.report());
+            }
+            render(state.last);
+        })()`);
+        await page.run(SELECT_FOCUS);
+        await page.shot('load');
+    },
     async search(page) {
         await page.open({}, 1440, 900);
         await page.run(`(() => {

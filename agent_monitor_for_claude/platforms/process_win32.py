@@ -14,7 +14,7 @@ process's command line, executable, working directory and thread count, and
 only for the background process the user selected.
 
 When the registry record carries the original process start time (``procStart``,
-a 100 ns tick count - see ``_ticks_match_epoch`` for the two zero points Claude
+a 100 ns tick count - see ``ticks_match_epoch`` for the two zero points Claude
 Code has used), it is compared against the live process: a mismatch means
 Windows recycled the PID for an unrelated process and the registry entry is
 stale, so the session is reported as not alive.
@@ -35,7 +35,7 @@ from ..procinfo import ChildProcessStat, EntrypointWindow, ProcessDetails, Proce
 
 __all__ = [
     'ENTRYPOINT_WINDOW_OWNERS', 'IGNORED_ANCESTOR_NAMES', 'TERMINAL_WINDOW_OWNERS',
-    'ancestry', 'probe_all', 'process_details', 'process_names', 'process_stats', 'vmmem_present',
+    'ancestry', 'probe_all', 'process_details', 'process_names', 'process_stats', 'ticks_match_epoch', 'vmmem_present',
 ]
 
 # Child processes that a Claude Code session always owns while idle; their
@@ -128,7 +128,7 @@ def probe_all(requests: Iterable[tuple[int, int | None]], helper_commands: froze
     requests : iterable of (pid, proc_start_ticks)
         Process IDs from the session registry, each with the recorded process
         start time (the registry's ``procStart``, read by
-        :func:`_ticks_match_epoch`) or ``None``.
+        :func:`ticks_match_epoch`) or ``None``.
     helper_commands : frozenset of str
         The program names of the servers the installed plugins configure
         (``plugin_servers.server_commands``): a direct child running one is a
@@ -165,7 +165,7 @@ def probe_all(requests: Iterable[tuple[int, int | None]], helper_commands: froze
             result[pid] = ProcessInfo(alive=False, tool_running=False)
             continue
 
-        if proc_start_ticks and not _ticks_match_epoch(proc_start_ticks, create_time):
+        if proc_start_ticks and not ticks_match_epoch(proc_start_ticks, create_time):
             result[pid] = ProcessInfo(alive=False, tool_running=False)
             continue
 
@@ -236,7 +236,7 @@ def process_stats(pid: int, proc_start_ticks: int | None = None, helper_commands
     pid : int
         The session process id from the registry.
     proc_start_ticks : int or None
-        The registry's ``procStart`` (read by :func:`_ticks_match_epoch`); when given, a
+        The registry's ``procStart`` (read by :func:`ticks_match_epoch`); when given, a
         mismatch means Windows recycled the PID and an empty list is returned.
 
     Returns
@@ -343,7 +343,7 @@ def _session_children(
     if create_time is None:
         return None
 
-    if proc_start_ticks and not _ticks_match_epoch(proc_start_ticks, create_time):
+    if proc_start_ticks and not ticks_match_epoch(proc_start_ticks, create_time):
         return None
 
     children_index: dict[int, list[int]] = {}
@@ -712,7 +712,7 @@ def _is_child_link_real(parent_pid: int, child_pid: int, create_time_cache: dict
     return child_start >= parent_start - 1.0
 
 
-def _ticks_match_epoch(ticks: int, epoch_seconds: float, tolerance_seconds: float = 10.0) -> bool:
+def ticks_match_epoch(ticks: int, epoch_seconds: float, tolerance_seconds: float = 10.0) -> bool:
     """Compare a registry ``procStart`` tick count against a Unix timestamp.
 
     ``procStart`` is a 100 ns tick count, but its zero point depends on the

@@ -35,6 +35,7 @@ from .platforms import IS_WINDOWS, prepare_gui_environment, storage_dir
 from .plugin_servers import server_commands
 from .pricing import load_pricing
 from .process_probe import process_details, process_stats
+from .resource_usage import UsageMeter
 from .roots import root_for_origin
 from .search import run_search
 from .session_delete import delete_session as _delete_session
@@ -168,6 +169,8 @@ class _MonitorApi:
         self._compact = False
         self._normal_size: tuple[int, int] | None = None
         self._layout_lock = threading.Lock()
+        # The previous resource reading, which the next one is measured against.
+        self._usage = UsageMeter()
 
     def attach_window(self, window: Any) -> None:
         """Bind the pywebview window used to push streaming search results."""
@@ -344,9 +347,10 @@ class _MonitorApi:
     def get_process_stats(self, pid: object, origin: object = 'local') -> list[dict[str, Any]]:
         """Return live CPU / memory / uptime for one session's descendant processes.
 
-        Called only while the process panel is open, on a per-second timer.  The
-        session's recorded process start time is looked up from the registry so
-        a recycled PID is rejected.  Reports only resource numbers and process
+        Called only while the process panel is open, on a per-second timer.  Each
+        row's GPU load and I/O rate come from the latest ``get_resource_usage``
+        reading (None before one).  The session's recorded process start time
+        is looked up from the registry so a recycled PID is rejected.  Reports only resource numbers and process
         names - never a command line.  A WSL session's descendants live inside
         the distro's own ``/proc``, not the host's process table, so a WSL
         origin is routed to ``wsl_process_stats`` instead, with the start-time
@@ -375,13 +379,26 @@ class _MonitorApi:
             proc_start_ticks = _proc_start_ticks_for(list_sessions(local_root()), pid_value)
             stats = process_stats(pid_value, proc_start_ticks, server_commands(local_root()))
 
-        return [
-            {
-                'pid': stat.pid, 'name': stat.name, 'cpu': stat.cpu_percent,
-                'rss': stat.rss_bytes, 'uptime': stat.uptime_seconds, 'kind': stat.kind,
-            }
-            for stat in stats
-        ]
+        rows: list[dict[str, Any]] = []
+        for stat in stats:
+            usage = self._usage.process_rates(origin, stat.pid)
+            rows.append({
+                'pid': stat.pid, 'name': stat.name, 'cpu': stat.cpu_percent, 'rss': stat.rss_bytes, 'uptime': stat.uptime_seconds, 'kind': stat.kind,
+                'gpu': usage.get('gpu'), 'io': usage.get('io'),
+            })
+
+        return rows
+
+    def get_resource_usage(self) -> dict[str, Any]:
+        """Return what every live session's process tree costs the machine right now, next to the machine's totals.
+
+        Called every few seconds while the page shows the figures.  The rates
+        are measured against the previous call, so the first one after a start
+        has no processor or I/O rate yet.  Reports numbers and process names,
+        and for the root of an orphaned process tree its working directory and
+        command line.
+        """
+        return self._usage.sample()
 
     def get_process_details(self, pid: object, child_pid: object, origin: object = 'local') -> dict[str, Any] | None:
         """Return the command line, executable, working directory, start and thread count of one background process.

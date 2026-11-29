@@ -608,6 +608,7 @@ function itemMetaMarkup(session) {
     if (session.usage_compact) {
         parts.push('<span class="meta-cost">' + esc(session.usage_compact) + '</span>');
     }
+    parts.push(logic.loadMetaMarkup(sessionUsage(session), state.labels));
     parts.push(logic.lineageMetaMarkup(logic.lineageOf(state.desktopGroups.lineage, session.session_id), lineageSessionName, state.labels));
     if (state.listContext && session.context && session.context.ratio !== null) {
         parts.push('<span' + attr('class', 'meta-context' + (session.context_warn ? ' warn' : '')) + '>'
@@ -765,6 +766,8 @@ function graphRangeMarkup() {
         + esc(state.labels.graph_collapse_all || '') + '</button>'
         + '<button' + attr('type', 'button') + attr('class', 'range-btn') + attr('data-graph-collapse', 'none') + '>'
         + esc(state.labels.graph_expand_all || '') + '</button>'
+        + '<button' + attr('type', 'button') + attr('class', 'range-btn' + (state.graphLoadSort ? ' active' : '')) + attr('data-graph-load-sort', '')
+        + attr('aria-pressed', state.graphLoadSort ? 'true' : 'false') + '>' + esc(state.labels.graph_sort_load || '') + '</button>'
         + '<button' + attr('type', 'button') + attr('class', 'range-btn' + (state.graphLegend ? ' active' : '')) + attr('data-graph-legend', '')
         + attr('aria-pressed', state.graphLegend ? 'true' : 'false') + '>' + esc(state.labels.graph_legend || '') + '</button>';
 }
@@ -1016,6 +1019,7 @@ function render(snapshot) {
     }
     document.body.classList.toggle('group-urgency', grouping === 'urgency');
     document.body.classList.toggle('group-graph', grouping === 'graph');
+    document.body.classList.toggle('group-load', grouping === 'load');
     applyListWidth();
 
     let outsideFilters = 0;
@@ -1036,7 +1040,8 @@ function render(snapshot) {
         listSlot.replaceChildren();
         // Only the sessions with something inside the graph's time window.
         const graphSeconds = logic.graphRange(state.graphRange).seconds;
-        const graphSessions = found.filter((session) => !session.is_history && logic.sessionInGraphWindow(session, graphSeconds));
+        const inWindow = found.filter((session) => !session.is_history && logic.sessionInGraphWindow(session, graphSeconds));
+        const graphSessions = state.graphLoadSort ? sessionsByLoad(inWindow) : inWindow;
         // The session a drawn one was started or forked from, or one started
         // from it, stays in the graph dimmed when it is outside the window -
         // a link with one end missing would say nothing.
@@ -1047,15 +1052,24 @@ function render(snapshot) {
         shown.push(...graphSessions, ...dimmed);
         // An ended process carries how many seconds from now its fade starts.
         const now = Date.now();
-        const entries = graphSessions.map((session) => ({
-            key: rowKey(session), session: session,
-            ended: endedProcessesOf(rowKey(session)).map((process) => Object.assign({}, process, { fade_in: (process.fade_at - now) / 1000 })),
-        })).concat(dimmed.map((session) => ({ key: rowKey(session), session: session, dimmed: true })));
+        const entries = graphSessions.map((session) => {
+            const load = sessionUsage(session);
+            return {
+                key: rowKey(session), session: session,
+                ended: endedProcessesOf(rowKey(session)).map((process) => Object.assign({}, process, { fade_in: (process.fade_at - now) / 1000 })),
+                load: logic.graphLoadText(load, labels), loadRatio: load && typeof load.cpu === 'number' ? load.cpu / 100 : null,
+            };
+        }).concat(dimmed.map((session) => ({ key: rowKey(session), session: session, dimmed: true })));
         const selection = { key: state.selectedKey, agent: state.selectedAgent, process: state.selectedProcess, tool: state.selectedTool };
         const model = logic.graphModel(entries, graphSeconds, selection, state.graphCollapsed, lineage);
         setMarkup(graphSlot, graphSessions.length > 0 ? logic.graphMarkup(logic.graphLayout(model), labels, selection) : '');
         setMarkup(legendSlot, graphSessions.length > 0 && state.graphLegend ? logic.graphLegendMarkup(labels) : '');
         fitGraphText(graphSlot);
+    } else if (grouping === 'load') {
+        setMarkup(chipsSlot, usageSystemMarkup());
+        const ordered = sessionsByLoad(found.filter((session) => !session.is_history), state.loadSort);
+        shown.push(...ordered);
+        renderLoadTable(listSlot, ordered, found);
     } else if (grouping === 'urgency') {
         setMarkup(chipsSlot, '');
         folded = logic.foldedGroupSessionCount(sectionData);
@@ -1135,7 +1149,7 @@ function render(snapshot) {
     // purpose: their headers and counts already say what there is, so only no
     // agents at all, a search or a load gets a message.
     const listed = shown.length + folded;
-    const noteHere = grouping !== 'project' && listed > 0 ? '' : loadingNote;
+    const noteHere = grouping !== 'project' && listed > 0 ? '' : (grouping === 'load' ? '' : loadingNote);
     const sectionsSpeak = grouping === 'urgency' && !searchActive && !noteHere && sessions.length > 0;
     if ((listed > 0 && !(searchActive && state.searchLoading) && !noteHere) || sectionsSpeak) {
         setMarkup(stateSlot, '');

@@ -386,14 +386,17 @@ const SPLITTER_KEY_STEP = 24;
 let splitterDrag = null;
 
 function listWidthKey() {
-    return state.group === 'graph' && !state.compact ? 'graph' : 'list';
+    if (state.compact) {
+        return 'list';
+    }
+    return state.group === 'graph' || state.group === 'load' ? state.group : 'list';
 }
 
 function loadListWidths() {
     try {
         const stored = JSON.parse(localStorage.getItem('amc-list-width') || '{}');
         const widths = {};
-        for (const key of ['list', 'graph']) {
+        for (const key of ['list', 'graph', 'load']) {
             if (Number.isFinite(stored[key]) && stored[key] > 0) {
                 widths[key] = stored[key];
             }
@@ -526,6 +529,15 @@ function onContentClick(event) {
 
     if (event.target.closest('[data-graph-legend]')) {
         toggleGraphLegend();
+        return;
+    }
+    if (event.target.closest('[data-graph-load-sort]')) {
+        toggleGraphLoadSort();
+        return;
+    }
+    const loadSort = event.target.closest('[data-load-sort]');
+    if (loadSort) {
+        setLoadSort(loadSort.dataset.loadSort);
         return;
     }
 

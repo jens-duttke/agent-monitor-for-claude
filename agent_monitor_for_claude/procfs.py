@@ -8,7 +8,9 @@ and memory each is using.  Per process, ``/proc/[pid]/stat`` is opened - process
 names, parent links, start times, and resource counters - and, for a walk down
 from known pids (:func:`read_proc_subtree`), the ``task/[tid]/children`` lists.
 One process's ``cmdline``, ``exe``, ``cwd`` and ``status`` are read only by
-:func:`read_process_details`, for the one process the user selected.
+:func:`read_process_details`, for the one process the user selected.  For the
+resource usage of a session's own processes, :func:`read_io_bytes` reads
+``io`` and :func:`read_drm_usage` the ``fdinfo`` of open GPU devices.
 
 Two callers share it, and they differ only in which ``/proc`` they hand in:
 
@@ -31,12 +33,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from .procinfo import SESSION_HELPER_WINDOW_SECONDS, ProcessDetails, clip_arguments, program_names
+from .procinfo import SESSION_HELPER_WINDOW_SECONDS, ProcessCounters, ProcessDetails, clip_arguments, program_names
 
 __all__ = [
     'DEFAULT_CLK_TCK', 'DEFAULT_PAGE_SIZE', 'ProcEntry', 'ancestors', 'children_index', 'clk_tck',
-    'live_descendants', 'page_size', 'parse_stat', 'prune_sample_cache', 'read_btime', 'read_process_details',
-    'read_proc_subtree', 'read_proc_table', 'sample_cpu', 'start_times',
+    'live_descendants', 'page_size', 'parse_drm_fdinfo', 'parse_io', 'prune_sample_cache', 'process_counters', 'read_btime', 'read_drm_usage',
+    'read_io_bytes', 'read_process_details', 'read_proc_subtree', 'read_proc_table', 'sample_cpu', 'start_times',
 ]
 
 # Linux clock ticks per second, used to interpret /proc/[pid]/stat's tick-based fields (starttime,
@@ -60,6 +62,13 @@ _SUBTREE_WORKERS = 16
 
 # The most of a process's cmdline file read; the arguments are cut to less than this anyway.
 _CMDLINE_MAX_BYTES = 64 * 1024
+
+# The most open files of one process checked for a GPU device.
+_MAX_FDS_CHECKED = 4096
+# Where the kernel's GPU devices live; an open file there is a GPU client.
+_DRM_DEVICE_PREFIX = '/dev/dri/'
+# fdinfo memory units, as the DRM usage stats write them.
+_DRM_MEMORY_UNITS = {'': 1, 'KiB': 1024, 'MiB': 1024 * 1024, 'GiB': 1024 * 1024 * 1024}
 
 
 @dataclass(frozen=True)
@@ -577,6 +586,127 @@ def prune_sample_cache(origin: str, live_pids: set[int]) -> None:
         for key in list(_sample_cache):
             if key[0] == origin and key[1] not in live_pids:
                 _sample_cache.pop(key, None)
+
+
+def process_counters(table: dict[int, ProcEntry], ticks_per_second: int, bytes_per_page: int) -> dict[int, ProcessCounters]:
+    """The usage meter's counters for every process of *table*; ``io_bytes`` stays ``None`` (see :func:`read_io_bytes`).
+
+    ``started_at`` is the ``starttime`` tick count: it is compared only with
+    itself, to tell a recycled pid, and with a parent's, to tell a real child.
+    An exited process (a zombie) holds nothing and is left out.
+    """
+    counters: dict[int, ProcessCounters] = {}
+    for pid, entry in table.items():
+        if entry.state in _EXITED_STATES:
+            continue
+        cpu_seconds = None if entry.cpu_ticks is None or ticks_per_second <= 0 else entry.cpu_ticks / ticks_per_second
+        memory = None if entry.rss_pages is None else entry.rss_pages * bytes_per_page
+        counters[pid] = ProcessCounters(ppid=entry.ppid, name=entry.comm, started_at=float(entry.starttime), cpu_seconds=cpu_seconds,
+                                        memory_bytes=memory, io_bytes=None)
+
+    return counters
+
+
+def read_io_bytes(proc_dir: Path, pid: int) -> int | None:
+    """The bytes *pid* read from and wrote to storage since it started, from ``/proc/[pid]/io``; None when unreadable.
+
+    Another user's process denies the file, which reads as unknown, not as zero.
+    """
+    try:
+        text = (proc_dir / str(pid) / 'io').read_text(encoding='ascii', errors='ignore')
+    except OSError:
+        return None
+
+    return parse_io(text)
+
+
+def parse_io(text: str) -> int | None:
+    """``read_bytes`` plus ``write_bytes`` of one ``io`` file, or None when either is missing."""
+    values: dict[str, int] = {}
+    for line in text.splitlines():
+        key, _, value = line.partition(':')
+        if key in ('read_bytes', 'write_bytes') and value.strip().isdigit():
+            values[key] = int(value.strip())
+
+    if len(values) != 2:
+        return None
+
+    return values['read_bytes'] + values['write_bytes']
+
+
+def read_drm_usage(proc_dir: Path, pid: int) -> tuple[dict[str, int], int]:
+    """*pid*'s GPU engine busy time and video memory, from the ``fdinfo`` of the GPU devices it holds open.
+
+    Returns ``({engine key: busy nanoseconds since the client opened}, vram bytes)``.
+    Only files whose link points into ``/dev/dri/`` are read.  A client the
+    process holds through several descriptors counts once.  A driver that
+    writes no usage stats (and a process that is not this user's) yields
+    ``({}, 0)``.
+    """
+    fd_dir = proc_dir / str(pid) / 'fd'
+    try:
+        fds = os.listdir(fd_dir)[:_MAX_FDS_CHECKED]
+    except OSError:
+        return {}, 0
+
+    engines: dict[str, int] = {}
+    vram = 0
+    seen: set[tuple[str, str]] = set()
+    for fd in fds:
+        try:
+            if not os.readlink(fd_dir / fd).startswith(_DRM_DEVICE_PREFIX):
+                continue
+            text = (proc_dir / str(pid) / 'fdinfo' / fd).read_text(encoding='utf-8', errors='ignore')
+        except OSError:
+            continue
+        client, busy, memory = parse_drm_fdinfo(text)
+        if client is None or client in seen:
+            continue
+        seen.add(client)
+        vram += memory
+        for engine, nanoseconds in busy.items():
+            key = f'{client[0]}:{client[1]}:{engine}'
+            engines[key] = engines.get(key, 0) + nanoseconds
+
+    return engines, vram
+
+
+def parse_drm_fdinfo(text: str) -> tuple[tuple[str, str] | None, dict[str, int], int]:
+    """One DRM ``fdinfo`` file as ``((device, client id), {engine: busy ns}, vram bytes)``.
+
+    The client is None when the file names no ``drm-client-id`` - no usage
+    stats to read.  Video memory is ``drm-memory-vram`` (or ``drm-resident-vram``).
+    """
+    client_id = None
+    device = ''
+    busy: dict[str, int] = {}
+    vram = 0
+    for line in text.splitlines():
+        key, _, value = line.partition(':')
+        key = key.strip()
+        value = value.strip()
+        if key == 'drm-client-id':
+            client_id = value
+        elif key == 'drm-pdev':
+            device = value
+        elif key.startswith('drm-engine-') and not key.startswith('drm-engine-capacity-'):
+            amount = value.split()[0] if value else ''
+            if amount.isdigit():
+                busy[key[len('drm-engine-'):]] = int(amount)
+        elif key in ('drm-memory-vram', 'drm-resident-vram') and not vram:
+            vram = _drm_bytes(value)
+
+    return (None if client_id is None else (device, client_id)), busy, vram
+
+
+def _drm_bytes(value: str) -> int:
+    """A DRM memory figure (``123 KiB``) in bytes; 0 when it does not parse."""
+    parts = value.split()
+    if not parts or not parts[0].isdigit():
+        return 0
+
+    unit = parts[1] if len(parts) > 1 else ''
+    return int(parts[0]) * _DRM_MEMORY_UNITS.get(unit, 0)
 
 
 def _optional_int(fields: list[str], index: int) -> int | None:

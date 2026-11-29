@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - [Pinned sessions and Desktop groups](https://github.com/jens-duttke/agent-monitor-for-claude/issues/13) - pin a session from its menu, the details or *P* to keep it at the top, also after it ends. On Windows, your Claude Desktop groups and pins appear as sections of their own, and sessions archived in Desktop move to a new *Archived* section. (thanks to [@jeroenbu](https://github.com/jeroenbu) for the contribution)
 - [Where a Claude Desktop session came from](https://github.com/jens-duttke/agent-monitor-for-claude/issues/20) - on Windows, a session that Claude Desktop started or forked from another shows *Started from* or *Forked from* on its list entry and in its details, and the other session lists what it started. The graph links the two; a linked session outside the time window is drawn dimmed. (thanks to [@jeroenbu](https://github.com/jeroenbu) for the contribution)
+- Load - a new *Load* grouping shows what each running session costs your machine: CPU, memory, GPU and I/O of its whole process tree with curves, sorted by any column with a click on its head, under tiles for the machine's CPU, memory, GPU, disk and network. A process tree a cancelled command left running is listed as orphaned, with its command, folder and likely session (Windows). The details, the graph and the list show each session's load too, and the graph can stack its sessions busiest first.
+
+### Changed
+- The CPU of a background process in the details is now a share of the whole machine, as in the Task Manager, instead of a share of one core. The process table also shows GPU and I/O.
 
 ### Fixed
 - A finished session no longer stays under *Running* because of a plugin's language server that starts through an interpreter, such as pyright (`python`) or typescript-language-server (`node`), or that runs inside WSL (thanks to [@jeroenbu](https://github.com/jeroenbu) for the contribution).

@@ -670,7 +670,7 @@ class WslOriginProcessStatsTest(unittest.TestCase):
              mock.patch.object(app, 'wsl_process_stats', return_value=[stat]) as wsl_stats_mock:
             result = api.get_process_stats(4242, origin='wsl:U')
 
-        self.assertEqual(result, [{'pid': 99, 'name': 'node', 'cpu': 1.0, 'rss': 2048, 'uptime': 5.0, 'kind': 'process'}])
+        self.assertEqual(result, [{'pid': 99, 'name': 'node', 'cpu': 1.0, 'rss': 2048, 'uptime': 5.0, 'kind': 'process', 'gpu': None, 'io': None}])
         list_sessions_mock.assert_called_once_with(wsl_root)
         wsl_stats_mock.assert_called_once_with(wsl_root, 4242, 5000, frozenset())
 
@@ -729,11 +729,34 @@ class WindowsOriginPassthroughTest(unittest.TestCase):
              mock.patch.object(app, 'process_stats', return_value=[stat]) as process_stats_mock:
             result = api.get_process_stats(4242)
 
-        self.assertEqual(result, [{'pid': 99, 'name': 'node.exe', 'cpu': 1.0, 'rss': 2048, 'uptime': 5.0, 'kind': 'process'}])
+        self.assertEqual(result, [{'pid': 99, 'name': 'node.exe', 'cpu': 1.0, 'rss': 2048, 'uptime': 5.0, 'kind': 'process', 'gpu': None, 'io': None}])
         # The registry lookup always uses the standalone local_root(), independent of the
         # resolved origin root object - its .origin must be the real 'local' constant.
         self.assertEqual(list_sessions_mock.call_args[0][0].origin, 'local')
         process_stats_mock.assert_called_once_with(4242, 999, frozenset())
+
+
+class ResourceUsageBridgeTest(unittest.TestCase):
+    """get_resource_usage reads through the bridge's meter, and the process panel takes its GPU and I/O figures."""
+
+    def test_the_report_comes_from_the_meter(self) -> None:
+        api = _MonitorApi()
+        with mock.patch.object(api._usage, 'sample', return_value={'cores': 8}) as sample:
+            self.assertEqual(api.get_resource_usage(), {'cores': 8})
+        sample.assert_called_once_with()
+
+    def test_a_process_row_takes_the_latest_reading_of_its_origin(self) -> None:
+        api = _MonitorApi()
+        stat = ChildProcessStat(pid=99, name='node.exe', cpu_percent=1.0, rss_bytes=2048, uptime_seconds=5.0)
+        rates = {('local', 99): {'cpu': 50.0, 'gpu': 12.5, 'io': 4096.0}}
+        with mock.patch.object(app, 'root_for_origin', return_value=local_root()), \
+             mock.patch.object(app, 'list_sessions', return_value=[{'pid': 4242, 'proc_start_ticks': 999}]), \
+             mock.patch.object(app, 'process_stats', return_value=[stat]), \
+             mock.patch.object(api._usage, 'process_rates', side_effect=lambda origin, pid: rates.get((origin, pid), {})) as process_rates:
+            result = api.get_process_stats(4242)
+
+        self.assertEqual((result[0]['gpu'], result[0]['io'], result[0]['cpu']), (12.5, 4096.0, 1.0))
+        process_rates.assert_called_once_with('local', 99)
 
 
 class StartSearchSeqTest(unittest.TestCase):

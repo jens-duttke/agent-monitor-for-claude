@@ -294,6 +294,7 @@ async function boot() {
     setInterval(checkForChanges, FINGERPRINT_INTERVAL);
     setInterval(tickAges, 1000);
     gitOverviewLoop();
+    usageLoop();
     desktopGroupsLoop();
     pinCheckLoop();
     updateStatusLoop();

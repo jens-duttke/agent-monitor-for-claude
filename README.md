@@ -22,7 +22,7 @@ Select a session to see its details beside the list:
 - plan steps, the full command or question it waits on, and its whole last answer - formatted as Markdown or as written
 - its tool calls with their inputs and results, images from the conversation, artifacts and pull requests
 - **uncommitted changes** in its working directory - click a file to see its diff (needs `git` on your `PATH`)
-- **processes** with live CPU, memory and running time, and **background tasks** - expand one to follow its output. Test results (pytest, unittest, Jest, Vitest, Node, cargo, go test) are shown without expanding.
+- its **load** - CPU, memory, GPU and I/O of all its processes, with curves - and its **processes** with live CPU, memory, GPU, I/O and running time, and **background tasks** - expand one to follow its output. Test results (pytest, unittest, Jest, Vitest, Node, cargo, go test) are shown without expanding.
 - failed hooks with their command and output, and a link to the branch on GitHub, GitLab, Bitbucket or Gitea
 
 Buttons switch to the session's window, copy its session ID, show its transcript or scratchpad in your file manager, or copy the `claude attach` command of a background agent. Drag the line between list and details to resize them. Below 800 pixels, the details replace the list; *Esc* goes back.
@@ -38,6 +38,11 @@ One field finds sessions by title, project, branch or session ID while you type,
 The *Graph* grouping draws each session with its subagents, workflows, background processes, the tools they called, the messages between sessions, and which session Claude Desktop started or forked another from (Windows). Click a node to see it in the details - a subagent's task, result and tool calls, or a process's command line and live figures. Choose a time window from an hour to everything, drag to pan, and fold a session's subtree with its arrow. A legend explains the lines and marks.
 
 ![The connection graph: a selected agent with its subagents, workflow, background processes and the tools each of them called, failed tools framed in red, beside the agent's details](docs/images/graph.png)
+
+### Load
+The *Load* grouping shows what each running session costs your machine, like the Task Manager: CPU, memory, GPU and I/O of the session's whole process tree, each with a curve of the last two minutes, busiest session first. Click a column head to sort by it; a second click reverses the order, and the choice is kept. Tiles above it show the machine's CPU, memory, GPU, disk and each network adapter. Below the sessions are the other processes on the machine. A process tree whose starting shell has ended (often a command a cancelled tool call left running) is listed at the top as an orphaned tree, with its command line, its folder and the session it most likely came from (Windows). The details show the selected session's figures with their curves, the graph shows each session's load in its box and can stack the sessions busiest first, and a list entry names its load once it uses at least 5% of the CPU. Network traffic is shown per adapter only, since the system does not split it by process without administrator rights.
+
+![The Load grouping: the machine's CPU, memory, GPU, disk and network tiles over a table of the running sessions, busiest first, each with CPU, memory, GPU and I/O curves, and an orphaned process tree at the top](docs/images/load.png)
 
 ### More
 - **Jump to a session** - double-click or press *Enter* to bring its window to the front; for the VS Code extension the exact session tab is focused. *J*/*K* or the arrow keys move through the list, *Ctrl+C* copies the session ID, *T* shows the transcript. Right-click for the menu.
@@ -140,7 +145,7 @@ Your own build is unsigned. To sign it, install the Windows SDK signing tools an
 
 To work on the UI in a browser, open `agent_monitor_for_claude/ui/index.html?mock`. It shows the sample data from `ui/dev-mock.js`, which is not part of the built executable.
 
-To refresh the screenshots in `docs/images/`, run `node tools/screenshots.mjs` (optionally with scene names: `overview`, `graph`, `search`, `compact`). It needs Edge or Chrome; set `SCREENSHOT_BROWSER` if it finds neither.
+To refresh the screenshots in `docs/images/`, run `node tools/screenshots.mjs` (optionally with scene names: `overview`, `graph`, `load`, `search`, `compact`, `settings`). It needs Edge or Chrome; set `SCREENSHOT_BROWSER` if it finds neither.
 
 Run the tests with `python -m unittest discover -s tests` and `node --test "tests/js/*.test.js"`.
 

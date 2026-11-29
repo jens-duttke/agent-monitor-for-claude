@@ -41,17 +41,17 @@ function showProcBlock(el, noteEl, session, withTasks = true) {
         +     '<thead><tr>'
         +         '<th class="proc-name"></th><th class="proc-num"></th>'
         +         '<th class="proc-num"></th><th class="proc-num"></th>'
+        +         '<th class="proc-num"></th><th class="proc-num"></th>'
         +     '</tr></thead>'
         +     '<tbody></tbody>'
         + '</table>'
         + (withTasks
             ? '<div class="block-sub"></div><div class="proc-task-list"></div><div class="proc-task-note" hidden></div>'
             : '');
-    const headCells = el.querySelectorAll('.proc-table thead th');
-    headCells[0].textContent = labels.proc_col_process || '';
-    headCells[1].textContent = labels.proc_col_cpu || '';
-    headCells[2].textContent = labels.proc_col_memory || '';
-    headCells[3].textContent = labels.proc_col_uptime || '';
+    const heads = [labels.proc_col_process, labels.proc_col_cpu, labels.proc_col_memory, labels.proc_col_gpu, labels.proc_col_io, labels.proc_col_uptime];
+    el.querySelectorAll('.proc-table thead th').forEach((cell, index) => {
+        cell.textContent = heads[index] || '';
+    });
     if (withTasks) {
         el.querySelector('.block-sub').textContent = labels.proc_tasks_title || '';
     }
@@ -146,7 +146,7 @@ function renderProcTable(panel, stats) {
         return;
     }
     if (stats.length === 0) {
-        tbody.innerHTML = '<tr class="proc-empty"><td colspan="4"></td></tr>';
+        tbody.innerHTML = '<tr class="proc-empty"><td colspan="6"></td></tr>';
         tbody.querySelector('td').textContent = labels.proc_none || '';
         return;
     }
@@ -157,6 +157,8 @@ function renderProcTable(panel, stats) {
                 + '<td class="proc-name"' + attr('data-tip', labels.proc_wsl_vm_tip || '') + '>' + esc(labels.proc_wsl_vm || 'WSL2 VM') + '</td>'
                 + '<td class="proc-num">' + esc(formatCpu(stat.cpu)) + '</td>'
                 + '<td class="proc-num">' + esc(formatBytes(stat.rss)) + '</td>'
+                + '<td class="proc-num">' + esc(logic.formatUsagePercent(stat.gpu)) + '</td>'
+                + '<td class="proc-num">' + esc(logic.formatByteRate(stat.io)) + '</td>'
                 + '<td class="proc-num">-</td>'
                 + '</tr>';
         } else {
@@ -166,6 +168,8 @@ function renderProcTable(panel, stats) {
                 + '<td class="proc-name">' + esc(stat.name) + ' <span class="proc-pid">' + esc(stat.pid) + '</span></td>'
                 + '<td class="proc-num">' + esc(formatCpu(stat.cpu)) + '</td>'
                 + '<td class="proc-num">' + esc(formatBytes(stat.rss)) + '</td>'
+                + '<td class="proc-num">' + esc(logic.formatUsagePercent(stat.gpu)) + '</td>'
+                + '<td class="proc-num">' + esc(logic.formatByteRate(stat.io)) + '</td>'
                 + '<td class="proc-num">' + esc(formatDurationShort(stat.uptime)) + '</td>'
                 + '</tr>';
         }
@@ -398,28 +402,25 @@ function resolveMock(store, key) {
     return typeof entry === 'function' ? entry() : entry;
 }
 
+// A process's processor use as a share of the whole machine, like the Task
+// Manager's: the bridge reports percent of one core, the latest resource
+// reading the number of cores (the browser's own count before one arrives).
 function formatCpu(cpu) {
     if (cpu == null) {
         return '…';
     }
-    return (cpu < 10 ? cpu.toFixed(1) : String(Math.round(cpu))) + '%';
+    return logic.formatUsagePercent(logic.machineCpu(cpu, usageCores()));
+}
+
+function usageCores() {
+    if (state.usage && Number.isInteger(state.usage.cores) && state.usage.cores > 0) {
+        return state.usage.cores;
+    }
+    return (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 1;
 }
 
 function formatBytes(bytes) {
-    if (bytes == null) {
-        return '…';
-    }
-    if (bytes < 1024) {
-        return bytes + ' B';
-    }
-    const units = ['KB', 'MB', 'GB', 'TB'];
-    let value = bytes / 1024;
-    let unit = 0;
-    while (value >= 1024 && unit < units.length - 1) {
-        value /= 1024;
-        unit += 1;
-    }
-    return (value < 10 ? value.toFixed(1) : String(Math.round(value))) + ' ' + units[unit];
+    return logic.formatByteSize(bytes);
 }
 
 // Always ends in seconds, since the panel ticks every second; larger units are

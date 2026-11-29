@@ -50,11 +50,11 @@ from typing import Iterable
 from . import procfs
 from .paths import SessionRoot, claude_temp_dir
 from .platforms import IS_WINDOWS, no_window_kwargs
-from .procinfo import ChildProcessStat, ProcessDetails, ProcessInfo, child_processes
+from .procinfo import ChildProcessStat, ProcessDetails, ProcessInfo, UsageCounters, child_processes, session_tree
 from .process_probe import vmmem_present as _vmmem_present
 from .settings import current_settings
 
-__all__ = ['wsl_roots', 'probe_wsl_sessions', 'wsl_process_details', 'wsl_process_stats', 'reset_caches']
+__all__ = ['wsl_roots', 'probe_wsl_sessions', 'wsl_process_details', 'wsl_process_stats', 'wsl_usage_counters', 'reset_caches']
 
 # Absolute path to wsl.exe. A relative name would resolve through the Win32
 # process-creation search order, which checks the application's own directory
@@ -406,6 +406,42 @@ def _boot_time(root: SessionRoot) -> int | None:
         _boot_times[root.origin] = (now, btime)
 
     return btime
+
+
+def wsl_usage_counters(root: SessionRoot, requests: Iterable[tuple[int, int | None]]) -> UsageCounters:
+    """Read the processor time and memory of each live WSL session's process tree from the distro's ``/proc``.
+
+    Only the sessions' own trees are read (``complete`` is False), the same
+    walk the liveness probe makes; disk and GPU figures are left out, since
+    each would cost a round trip over the share per process.  Processor time
+    uses the kernel's default tick rate, as :func:`wsl_process_stats` does.
+
+    Parameters
+    ----------
+    root : SessionRoot
+        A WSL root as returned by :func:`wsl_roots`; ``root.proc_dir`` is read.
+    requests : iterable of (pid, proc_start_ticks)
+        The session processes from that root's registry, each with its recorded start.
+
+    Returns
+    -------
+    UsageCounters
+        Empty when the distro is unreachable.
+    """
+    wanted = list(requests)
+    if root.proc_dir is None or not wanted:
+        return UsageCounters(at=time.monotonic(), processes={}, sessions={}, complete=False)
+
+    table = _session_table(root, wanted)
+    processes = procfs.process_counters(table, procfs.DEFAULT_CLK_TCK, procfs.DEFAULT_PAGE_SIZE)
+    sessions: dict[int, tuple[int, ...]] = {}
+    for pid, proc_start_ticks in wanted:
+        counters = processes.get(pid)
+        if counters is None or (proc_start_ticks is not None and float(proc_start_ticks) != counters.started_at):
+            continue
+        sessions[pid] = session_tree(pid, processes, strict_links=False)
+
+    return UsageCounters(at=time.monotonic(), processes=processes, sessions=sessions, io_kind='disk', complete=False)
 
 
 def _session_table(root: SessionRoot, sessions: list[tuple[int, int | None]], strict: bool = False) -> dict[int, procfs.ProcEntry]:

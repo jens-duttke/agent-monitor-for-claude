@@ -22,6 +22,14 @@ while the user has the process panel open.  It inspects a handful of processes
 rather than the whole table, which is why it stays out of the per-second
 snapshot scan above.  It still reads no command line or argument.
 
+``usage_counters`` is the resource-usage path: one reading of every
+process's processor time, memory and transfer counters, the GPU's
+per-process engine load, and each live session's whole process tree.  The
+usage meter (:mod:`agent_monitor_for_claude.resource_usage`) turns two
+readings into rates.  It reads no command line either; ``process_origin``
+reads the working directory and command line of one process, and only for the
+root of an orphaned tree the usage view lists.
+
 ``process_details`` is the one path that does: for the single background
 process the user selected, it reports its command line, executable, working
 directory, start time and thread count - and only for a process the session's
@@ -38,23 +46,25 @@ from __future__ import annotations
 
 import sys
 
-from .procinfo import ChildProcessStat, EntrypointWindow, ProcessDetails, ProcessInfo, SESSION_HELPER_WINDOW_SECONDS
+from .procinfo import ChildProcessStat, EntrypointWindow, ProcessDetails, ProcessInfo, SESSION_HELPER_WINDOW_SECONDS, UsageCounters
 
 if sys.platform == 'win32':
     from .platforms.process_win32 import (
         ENTRYPOINT_WINDOW_OWNERS, IGNORED_ANCESTOR_NAMES, TERMINAL_WINDOW_OWNERS, ancestry, probe_all, process_details, process_names,
         process_stats, vmmem_present,
     )
+    from .platforms.usage_win32 import process_origin, usage_counters
 else:
     from .platforms.process_linux import (
         ENTRYPOINT_WINDOW_OWNERS, IGNORED_ANCESTOR_NAMES, TERMINAL_WINDOW_OWNERS, ancestry, probe_all, process_details, process_names,
         process_stats, vmmem_present,
     )
+    from .platforms.usage_linux import process_origin, usage_counters
 
 __all__ = [
     'ChildProcessStat', 'ENTRYPOINT_WINDOW_OWNERS', 'EntrypointWindow', 'IGNORED_ANCESTOR_NAMES', 'ProcessDetails', 'ProcessInfo',
-    'SESSION_HELPER_WINDOW_SECONDS', 'TERMINAL_WINDOW_OWNERS', 'ancestry', 'probe', 'probe_all', 'process_details', 'process_names', 'process_stats',
-    'vmmem_present',
+    'SESSION_HELPER_WINDOW_SECONDS', 'TERMINAL_WINDOW_OWNERS', 'UsageCounters', 'ancestry', 'probe', 'probe_all', 'process_details', 'process_names',
+    'process_origin', 'process_stats', 'usage_counters', 'vmmem_present',
 ]
 
 

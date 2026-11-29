@@ -4430,9 +4430,12 @@ function graphModel(entries, maxAgeSeconds = null, focus = null, collapsed = nul
     const sessionByName = new Map();
     const sessionIds = [];
     const nodesBySessionId = new Map();
-    for (const { key, session, dimmed } of entries) {
+    for (const { key, session, dimmed, load, loadRatio } of entries) {
         const id = 's:' + key;
-        addNode({ id: id, kind: 'session', key: key, label: session.name || '', status: session.status, parent: null, root: id, dimmed: Boolean(dimmed) });
+        addNode({
+            id: id, kind: 'session', key: key, label: session.name || '', status: session.status, parent: null, root: id, dimmed: Boolean(dimmed),
+            load: typeof load === 'string' ? load : '', loadRatio: Number.isFinite(loadRatio) ? Math.max(0, Math.min(1, loadRatio)) : null,
+        });
         if (typeof session.session_id === 'string' && session.session_id && !nodesBySessionId.has(session.session_id)) {
             nodesBySessionId.set(session.session_id, id);
         }
@@ -4978,6 +4981,8 @@ function graphMarkup(layout, labels, selection) {
             sub = strings.graph_outside_window || '';
         } else if (node.kind === 'session' && node.collapsed && node.below > 0) {
             sub = fmt(strings.graph_hidden, { count: node.below });
+        } else if (node.kind === 'session' && node.load) {
+            sub = node.load;
         } else if (node.kind === 'peer') {
             sub = strings.graph_peer || '';
         } else if (node.kind === 'tool') {
@@ -5004,6 +5009,7 @@ function graphMarkup(layout, labels, selection) {
             + (tip ? attr('data-tip', tip) : '') + '>'
             + (fading ? '<g>' + graphFadeMarkup('opacity', node.fade_in) : '')
             + '<rect' + attr('width', GRAPH_NODE_W) + attr('height', GRAPH_NODE_H) + ' rx="7"></rect>'
+            + (node.kind === 'session' && !node.dimmed && node.loadRatio !== null && node.loadRatio !== undefined ? graphLoadBarMarkup(node.loadRatio) : '')
             + '<circle class="gnode-dot" cx="13"' + attr('cy', GRAPH_NODE_H / 2) + ' r="4"></circle>'
             + '<text class="gnode-label"' + attr('x', GRAPH_TEXT_X) + attr('y', sub ? 16 : GRAPH_NODE_H / 2 + 4) + '>' + esc(clipLabel(label, GRAPH_LABEL_MAX)) + '</text>'
             + (sub ? '<text class="gnode-sub"' + attr('x', GRAPH_TEXT_X) + ' y="29">' + esc(clipLabel(sub, GRAPH_LABEL_MAX)) + '</text>' : '')
@@ -5015,6 +5021,19 @@ function graphMarkup(layout, labels, selection) {
         + '>'
         + '<g class="edges">' + edgesHtml + '</g><g class="marks">' + marksHtml + '</g><g class="dots">' + dotsHtml + '</g>'
         + '<g class="edge-hits">' + hitsHtml + '</g><g class="nodes">' + nodesHtml + '</g></svg>';
+}
+
+// A session box's processor load as a bar along its foot, its length the share
+// of the machine and its colour as hot as the load-table cell's. A line, not a
+// rect: the box's own rect takes the hover and selection fills.
+function graphLoadBarMarkup(ratio) {
+    const inset = 8;
+    const length = Math.max(0, (GRAPH_NODE_W - 2 * inset) * ratio);
+    if (length < 0.5) {
+        return '';
+    }
+    return '<line' + attr('class', 'gnode-load heat-' + heatLevel(ratio)) + attr('x1', inset) + attr('x2', (inset + length).toFixed(1))
+        + attr('y1', GRAPH_NODE_H - 3) + attr('y2', GRAPH_NODE_H - 3) + '></line>';
 }
 
 // The graph's legend, one row each for the lines, the marks at their ends and
@@ -5789,6 +5808,441 @@ function prunePins(pins, status, misses) {
     return { pins: kept, misses: counts };
 }
 
+/* --- resource usage: what each session costs the machine ---
+
+   The bridge reports every live session's process tree - processor, memory,
+   GPU and I/O - next to the machine's totals and the processes no session
+   owns (get_resource_usage). Processor figures arrive as percent of one core;
+   everything shown here is percent of the whole machine, like the Task
+   Manager's, so `cores` scales them. The page keeps a short history of each
+   figure for the curves. */
+
+// How many readings a curve holds (one every USAGE_POLL_MS on the controller side).
+const USAGE_HISTORY_LENGTH = 60;
+// How many of the latest readings the load order averages, so a session does
+// not jump on one busy second.
+const USAGE_SORT_SAMPLES = 5;
+// From this share of the machine's processor a list entry names its load.
+const USAGE_LIST_MIN_CPU = 5;
+
+// The key a session's figures are filed under: its origin and its process.
+function usageKey(origin, pid) {
+    return (origin || 'local') + '#' + Number(pid);
+}
+
+// Percent of one core as percent of the whole machine; null stays unknown.
+function machineCpu(raw, cores) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+        return null;
+    }
+    const count = Number.isFinite(cores) && cores >= 1 ? cores : 1;
+    return Math.max(0, Math.min(100, raw / count));
+}
+
+// One session's (or one group's) figures from a report entry, the processor scaled to the machine.
+function usageFigures(entry, cores) {
+    if (!entry || typeof entry !== 'object') {
+        return null;
+    }
+    const number = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+    return {
+        cpu: machineCpu(entry.cpu, cores),
+        memory: number(entry.memory),
+        gpu: number(entry.gpu),
+        gpuMemory: number(entry.gpu_memory),
+        io: number(entry.io),
+        processes: Number.isInteger(entry.processes) ? entry.processes : 0,
+    };
+}
+
+// The figures of every live session in a report, by usageKey. A Map, since the
+// keys come from disk.
+function usageBySession(report) {
+    const result = new Map();
+    if (!report || !Array.isArray(report.sessions)) {
+        return result;
+    }
+    for (const entry of report.sessions) {
+        if (entry && Number.isInteger(entry.pid)) {
+            result.set(usageKey(entry.origin, entry.pid), usageFigures(entry, report.cores));
+        }
+    }
+    return result;
+}
+
+// The curves after one more reading: every key of `figures` gets its values
+// appended (oldest dropped past `limit`), and a key no longer reported is gone.
+// `figures` is a Map of key -> { name: number|null }.
+function appendUsageHistory(history, figures, limit = USAGE_HISTORY_LENGTH) {
+    const next = new Map();
+    for (const [key, values] of figures) {
+        const before = (history && history.get(key)) || {};
+        const series = {};
+        for (const [name, value] of Object.entries(values || {})) {
+            const previous = Array.isArray(before[name]) ? before[name] : [];
+            series[name] = previous.concat([typeof value === 'number' && Number.isFinite(value) ? value : null]).slice(-limit);
+        }
+        next.set(key, series);
+    }
+    return next;
+}
+
+// The columns the load table sorts by. A figure column sorts busiest first on
+// its first click, the name column A to Z - as in the Task Manager and Explorer.
+const LOAD_SORT_COLUMNS = ['name', 'cpu', 'memory', 'gpu', 'io'];
+const DEFAULT_LOAD_SORT = Object.freeze({ column: 'cpu', descending: true });
+
+// A stored sort order (amc-load-sort), or the default for anything else.
+function loadSortState(raw) {
+    if (!raw || typeof raw !== 'object' || !LOAD_SORT_COLUMNS.includes(raw.column) || typeof raw.descending !== 'boolean') {
+        return DEFAULT_LOAD_SORT;
+    }
+    return { column: raw.column, descending: raw.descending };
+}
+
+// The order after a click on `column`'s header: the same column turns its
+// direction around, another one starts in its own first direction.
+function nextLoadSort(current, column) {
+    if (!LOAD_SORT_COLUMNS.includes(column)) {
+        return loadSortState(current);
+    }
+    const sort = loadSortState(current);
+    if (sort.column === column) {
+        return { column: column, descending: !sort.descending };
+    }
+    return { column: column, descending: column !== 'name' };
+}
+
+// What a row sorts by in `column`: its name lowercased, or a figure. The
+// processor, GPU and I/O are the mean of the latest readings, so one busy
+// second does not reorder the table; the memory is the current one. `series`
+// are the row's curves, `figures` its current figures (a row without curves
+// sorts by those). Unknown is null.
+function loadSortValue(column, name, series, figures) {
+    if (column === 'name') {
+        return String(name || '').toLowerCase();
+    }
+    const curve = series && Array.isArray(series[column]) ? series[column].slice(-USAGE_SORT_SAMPLES).filter((value) => value !== null) : [];
+    const current = figures && typeof figures[column] === 'number' && Number.isFinite(figures[column]) ? figures[column] : null;
+    if (column === 'memory' || curve.length === 0) {
+        return current !== null ? current : (curve.length > 0 ? curve[curve.length - 1] : null);
+    }
+    const mean = curve.reduce((sum, value) => sum + value, 0) / curve.length;
+    // A tenth of a percent, or a kilobyte per second: finer differences are noise.
+    return column === 'io' ? Math.round(mean / 1024) : Math.round(mean * 10) / 10;
+}
+
+// `items` in `sort`'s order by `valueOf(item, column)`; an unknown value goes
+// last in either direction, and equal values keep a fixed order by `keyOf`.
+function sortLoadRows(items, valueOf, keyOf, sort) {
+    const order = loadSortState(sort);
+    const sign = order.descending ? -1 : 1;
+    const rows = (items || []).map((item) => ({ item: item, value: valueOf(item, order.column), key: String(keyOf(item)) }));
+    rows.sort((a, b) => {
+        const aUnknown = a.value === null || a.value === undefined;
+        const bUnknown = b.value === null || b.value === undefined;
+        if (aUnknown !== bUnknown) {
+            return aUnknown ? 1 : -1;
+        }
+        let compared = 0;
+        if (!aUnknown) {
+            compared = typeof a.value === 'string' ? a.value.localeCompare(b.value) : a.value - b.value;
+        }
+        return (sign * compared) || (a.key < b.key ? -1 : (a.key > b.key ? 1 : 0));
+    });
+    return rows.map((row) => row.item);
+}
+
+// The load table's head: one button per column, the sorted one marked with its
+// direction. `labels` names the columns: { name, cpu, memory, gpu, io }.
+function loadHeadMarkup(labels, sort) {
+    const order = loadSortState(sort);
+    return LOAD_SORT_COLUMNS.map((column) => {
+        const active = order.column === column;
+        const direction = active ? (order.descending ? 'descending' : 'ascending') : 'none';
+        return '<button' + attr('type', 'button') + attr('class', 'load-sort' + (column === 'name' ? ' load-sort-name' : '') + (active ? ' active' : ''))
+            + attr('data-load-sort', column) + attr('aria-sort', direction) + '>'
+            + '<span class="load-sort-label">' + esc((labels || {})[column] || '') + '</span>'
+            + (active ? '<span class="load-sort-mark" aria-hidden="true">' + (order.descending ? '▼' : '▲') + '</span>' : '')
+            + '</button>';
+    }).join('');
+}
+
+function formatUsagePercent(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return '-';
+    }
+    if (value > 0 && value < 0.1) {
+        return '<0.1%';
+    }
+    return (value < 10 ? value.toFixed(1) : String(Math.round(value))) + '%';
+}
+
+function formatByteSize(bytes) {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes)) {
+        return '…';
+    }
+    if (bytes < 1024) {
+        return Math.round(bytes) + ' B';
+    }
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let value = bytes / 1024;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit += 1;
+    }
+    return (value < 10 ? value.toFixed(1) : String(Math.round(value))) + ' ' + units[unit];
+}
+
+// A transfer rate; unknown reads as a dash, nothing moving as 0.
+function formatByteRate(bytesPerSecond) {
+    if (typeof bytesPerSecond !== 'number' || !Number.isFinite(bytesPerSecond)) {
+        return '-';
+    }
+    if (bytesPerSecond < 1) {
+        return '0 B/s';
+    }
+    return formatByteSize(bytesPerSecond) + '/s';
+}
+
+// How hot a share (0..1) is, in six steps: the cell's background deepens with
+// it, as in the Task Manager.
+function heatLevel(ratio) {
+    if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0.02) {
+        return 0;
+    }
+    return Math.min(5, 1 + Math.floor(ratio * 5));
+}
+
+// The top of a curve's scale: `fixed` when given (a percentage, a total), else
+// the largest value with some headroom, never below `floor`.
+function usageScale(values, fixed, floor = 1) {
+    if (typeof fixed === 'number' && fixed > 0) {
+        return fixed;
+    }
+    let max = 0;
+    for (const value of values || []) {
+        if (typeof value === 'number' && value > max) {
+            max = value;
+        }
+    }
+    return Math.max(floor, max * 1.15);
+}
+
+// A small area chart of `values` against `max`, newest at the right edge; the
+// curve always spans the full history width, so it fills up from the right.
+// Unknown readings are gaps.
+function sparklineMarkup(values, max, tone, length = USAGE_HISTORY_LENGTH) {
+    const width = 100;
+    const height = 24;
+    const series = (values || []).slice(-length);
+    const step = width / Math.max(1, length - 1);
+    const offset = (length - series.length) * step;
+    const scale = Number.isFinite(max) && max > 0 ? max : 1;
+    let line = '';
+    let area = '';
+    let run = [];
+    const flush = () => {
+        if (run.length === 0) {
+            return;
+        }
+        const points = run.map(([x, y]) => x.toFixed(1) + ' ' + y.toFixed(1));
+        line += 'M' + points.join('L');
+        area += 'M' + run[0][0].toFixed(1) + ' ' + height + 'L' + points.join('L') + 'L' + run[run.length - 1][0].toFixed(1) + ' ' + height + 'Z';
+        run = [];
+    };
+    series.forEach((value, index) => {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+            flush();
+            return;
+        }
+        const x = offset + index * step;
+        const y = height - Math.max(0, Math.min(1, value / scale)) * (height - 1);
+        run.push([x, y]);
+    });
+    flush();
+    return '<svg' + attr('class', 'spark' + (tone ? ' spark-' + tone : '')) + attr('viewBox', '0 0 ' + width + ' ' + height)
+        + ' preserveAspectRatio="none" aria-hidden="true">'
+        + (area ? '<path class="spark-area"' + attr('d', area) + '></path><path class="spark-line"' + attr('d', line) + '></path>' : '')
+        + '</svg>';
+}
+
+// One figure with its curve: a tile of the machine's or a session's figures.
+// `figure` holds label, value (text), sub (text), series, max and tone.
+function usageTileMarkup(figure) {
+    return '<div' + attr('class', 'usage-tile' + (figure.tone ? ' tone-' + figure.tone : '')) + '>'
+        + '<div class="usage-tile-head"><span class="usage-tile-label">' + esc(figure.label || '') + '</span>'
+        + '<span class="usage-tile-value">' + esc(figure.value || '') + '</span></div>'
+        + sparklineMarkup(figure.series, figure.max, figure.tone)
+        + (figure.sub ? '<div class="usage-tile-sub">' + esc(figure.sub) + '</div>' : '')
+        + '</div>';
+}
+
+// One cell of the load table: the figure as text over its curve, its background
+// as hot as `ratio`.
+function usageCellMarkup(text, series, max, tone, ratio, tip) {
+    return '<div' + attr('class', 'load-cell heat-' + heatLevel(ratio)) + (tip ? attr('data-tip', tip) : '') + '>'
+        + sparklineMarkup(series, max, tone)
+        + '<span class="load-num">' + esc(text) + '</span></div>';
+}
+
+// The four figure cells of a load-table row, from its current figures and its
+// curves. `memoryTotal` scales the memory's heat and curve; `ioMax` the I/O's
+// heat (the busiest row's rate); `gpu` false says the machine reports no GPU;
+// `ioTip` explains what the I/O figure counts.
+function loadCellsMarkup(figures, series, options) {
+    const opts = options || {};
+    const values = figures || {};
+    const curves = series || {};
+    const known = (value) => typeof value === 'number' && Number.isFinite(value);
+    const memoryTotal = opts.memoryTotal > 0 ? opts.memoryTotal : 0;
+    const ioMax = opts.ioMax > 0 ? opts.ioMax : 0;
+    const gpuText = opts.gpu === false ? '-' : formatUsagePercent(values.gpu);
+    const gpuTip = opts.gpu !== false && values.gpuMemory ? fmt(opts.gpuMemoryTip || '', { size: formatByteSize(values.gpuMemory) }) : '';
+    return usageCellMarkup(formatUsagePercent(values.cpu), curves.cpu, 100, 'cpu', known(values.cpu) ? values.cpu / 100 : 0)
+        + usageCellMarkup(known(values.memory) ? formatByteSize(values.memory) : '-', curves.memory,
+            usageScale(curves.memory, memoryTotal), 'memory', memoryTotal && known(values.memory) ? values.memory / memoryTotal : 0)
+        + usageCellMarkup(gpuText, curves.gpu, 100, 'gpu', opts.gpu !== false && known(values.gpu) ? values.gpu / 100 : 0, gpuTip)
+        + usageCellMarkup(formatByteRate(values.io), curves.io, usageScale(curves.io, 0, 1024 * 1024), 'io',
+            ioMax && known(values.io) ? values.io / ioMax : 0, opts.ioTip || '');
+}
+
+// A short load note for a list entry: the processor share and the memory, once
+// the session uses a noticeable share of the machine; empty below that.
+function loadMetaMarkup(figures, labels) {
+    if (!figures || typeof figures.cpu !== 'number' || figures.cpu < USAGE_LIST_MIN_CPU) {
+        return '';
+    }
+    const strings = labels || {};
+    const text = fmt(strings.list_load, { cpu: formatUsagePercent(figures.cpu), memory: formatByteSize(figures.memory) });
+    return '<span' + attr('class', 'meta-load heat-' + heatLevel(figures.cpu / 100)) + attr('data-tip', strings.list_load_tip || '') + '>'
+        + esc(text) + '</span>';
+}
+
+// A graph box's load line: processor and memory, and the GPU when it works.
+function graphLoadText(figures, labels) {
+    if (!figures || typeof figures.cpu !== 'number') {
+        return '';
+    }
+    const strings = labels || {};
+    const parts = [fmt(strings.graph_load_cpu, { value: formatUsagePercent(figures.cpu) })];
+    if (typeof figures.memory === 'number') {
+        parts.push(formatByteSize(figures.memory));
+    }
+    if (typeof figures.gpu === 'number' && figures.gpu >= 1) {
+        parts.push(fmt(strings.graph_load_gpu, { value: formatUsagePercent(figures.gpu) }));
+    }
+    return parts.join(' · ');
+}
+
+// A path's comparable form: forward slashes, no trailing one, lowercased where
+// the file system ignores case (a drive letter says Windows).
+function comparablePath(path) {
+    const text = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    return /^[a-zA-Z]:/.test(text) ? text.toLowerCase() : text;
+}
+
+// Which live session an orphaned process tree most likely came from: the ones
+// whose id its command line names (a task output file of that session), else
+// the one whose directory holds the tree's working directory - the deepest
+// such directory, two sessions in that same directory both. `sessions` are the
+// listed sessions, `orphan` the report's entry. Returns { sessions, exact }.
+function orphanOrigin(orphan, sessions) {
+    const result = { sessions: [], exact: false };
+    if (!orphan || typeof orphan !== 'object') {
+        return result;
+    }
+    const command = String(orphan.command || '').toLowerCase();
+    const live = (sessions || []).filter((session) => session && !session.is_history);
+    if (command) {
+        const named = live.filter((session) => typeof session.session_id === 'string' && session.session_id.length >= 8
+            && command.includes(session.session_id.toLowerCase()));
+        if (named.length > 0) {
+            return { sessions: named, exact: true };
+        }
+    }
+    const cwd = comparablePath(orphan.cwd);
+    if (!cwd) {
+        return result;
+    }
+    let best = -1;
+    for (const session of live) {
+        for (const folder of [session.worktree_cwd, session.cwd]) {
+            const base = comparablePath(folder);
+            if (!base || !(cwd === base || cwd.startsWith(base + '/'))) {
+                continue;
+            }
+            if (base.length > best) {
+                best = base.length;
+                result.sessions = [session];
+            } else if (base.length === best && !result.sessions.includes(session)) {
+                result.sessions.push(session);
+            }
+        }
+    }
+    return result;
+}
+
+// The programs a session's Bash tool runs its commands through: a tree left
+// behind under one of them is work a session started, wherever it runs.
+const SHELL_PROGRAMS = new Set(['bash', 'bash.exe', 'sh', 'sh.exe', 'zsh', 'cmd.exe', 'pwsh', 'pwsh.exe', 'powershell.exe']);
+// From these an orphaned tree's load is worth listing on its own.
+const ORPHAN_MIN_CPU = 0.5;
+const ORPHAN_MIN_MEMORY = 256 * 1024 * 1024;
+const ORPHAN_MIN_IO = 1024 * 1024;
+
+// The report's orphaned trees split in two: `left` are the ones a session left
+// behind - one a session can be named for, or one a shell started - that still
+// cost something worth seeing; `other` are the rest (a desktop program whose
+// launcher ended, an idle `sleep`), listed with the other processes. Each entry
+// carries its figures and its likely origin (orphanOrigin).
+function orphanGroups(orphans, sessions, cores) {
+    const result = { left: [], other: [] };
+    for (const orphan of orphans || []) {
+        if (!orphan || !Number.isInteger(orphan.pid)) {
+            continue;
+        }
+        const figures = usageFigures(orphan, cores);
+        const origin = orphanOrigin(orphan, sessions);
+        const fromSession = origin.sessions.length > 0 || SHELL_PROGRAMS.has(String(orphan.name || '').toLowerCase());
+        const notable = (figures.cpu || 0) >= ORPHAN_MIN_CPU || (figures.memory || 0) >= ORPHAN_MIN_MEMORY || (figures.io || 0) >= ORPHAN_MIN_IO;
+        (fromSession && notable ? result.left : result.other).push({ orphan: orphan, figures: figures, origin: origin });
+    }
+    return result;
+}
+
+// Where an orphaned tree came from, as markup: "from {name}" when its command
+// line names the session, "probably from {name}" when its folder lies in the
+// session's, each name set apart from the rest of the line. One session is
+// named by its title; several in one folder by their project. Empty without a
+// candidate. `origin` is orphanOrigin's answer.
+function orphanOriginMarkup(origin, labels) {
+    const candidates = origin && Array.isArray(origin.sessions) ? origin.sessions : [];
+    if (candidates.length === 0) {
+        return '';
+    }
+    const strings = labels || {};
+    const names = candidates.length === 1
+        ? [candidates[0].name || candidates[0].project_name || '']
+        : Array.from(new Set(candidates.map((session) => session.project_name || session.name || '')));
+    const shown = names.filter(Boolean);
+    if (shown.length === 0) {
+        return '';
+    }
+    const namesMarkup = shown.map((name) => '<span class="load-from-name">' + esc(name) + '</span>').join(', ');
+    // The template's own words stay text; only the placeholder becomes markup.
+    const template = String((origin.exact ? strings.load_orphan_from : strings.load_orphan_maybe) || '{name}');
+    return '<span class="load-from"' + attr('data-tip', shown.join(', ')) + '>'
+        + template.split('{name}').map(esc).join(namesMarkup) + '</span>';
+}
+
+// The last segment of a path, for a short name of where a tree runs.
+function pathTail(path) {
+    const parts = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '').split('/');
+    return parts[parts.length - 1] || '';
+}
+
 const AMC_LOGIC = {
     MAX_PINS,
     isPinId,
@@ -6010,6 +6464,34 @@ const AMC_LOGIC = {
     STATUS_ORDER,
     STATUS_BAND,
     STATUS_FILTER,
+    USAGE_HISTORY_LENGTH,
+    usageKey,
+    machineCpu,
+    usageFigures,
+    usageBySession,
+    appendUsageHistory,
+    LOAD_SORT_COLUMNS,
+    DEFAULT_LOAD_SORT,
+    loadSortState,
+    nextLoadSort,
+    loadSortValue,
+    sortLoadRows,
+    loadHeadMarkup,
+    formatUsagePercent,
+    formatByteSize,
+    formatByteRate,
+    heatLevel,
+    usageScale,
+    sparklineMarkup,
+    usageTileMarkup,
+    usageCellMarkup,
+    loadCellsMarkup,
+    loadMetaMarkup,
+    graphLoadText,
+    orphanOrigin,
+    orphanOriginMarkup,
+    orphanGroups,
+    pathTail,
 };
 
 if (typeof module !== 'undefined' && module.exports) {

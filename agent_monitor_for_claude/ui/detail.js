@@ -15,10 +15,10 @@
 // poll. `key` is the session they were checked for.
 const detailPaths = { key: null, isNew: false, transcript: '', scratchpad: '' };
 
-const DETAIL_BLOCKS = ['now', 'hits', 'proc', 'plan', 'git', 'media', 'agents', 'activity', 'cost', 'session'];
+const DETAIL_BLOCKS = ['now', 'hits', 'usage', 'proc', 'plan', 'git', 'media', 'agents', 'activity', 'cost', 'session'];
 // A block that spans the pane's width instead of sharing a row: the live ones,
 // and a subagent's task and result, which read top to bottom.
-const WIDE_BLOCKS = new Set(['now', 'hits', 'proc', 'procinfo', 'git', 'media', 'task', 'result', 'activity', 'session']);
+const WIDE_BLOCKS = new Set(['now', 'hits', 'usage', 'proc', 'procinfo', 'git', 'media', 'task', 'result', 'activity', 'session']);
 
 // The selected session's uncommitted changes, asked of git on selection and
 // again every GIT_REFRESH_MS while it stays selected - never on the poll.
@@ -91,6 +91,7 @@ function renderDetail() {
     updateBlock(pane.querySelector('.block-now'), now.title, '', now.body, now.markdown ? markdownToggleMarkup() : '');
     fillTicks(pane.querySelector('.block-now'));
     updateHitsBlock(pane.querySelector('.block-hits'), session);
+    updateBlock(pane.querySelector('.block-usage'), state.labels.block_usage, usageBlockNote(session), usageBlockMarkup(session));
     updateProcBlock(pane.querySelector('.block-proc'), session);
     updateBlock(pane.querySelector('.block-plan'), state.labels.block_plan,
         session.plan ? session.plan.step + ' / ' + session.plan.total : '', planBodyMarkup(session));
@@ -1727,6 +1728,8 @@ function processKpisMarkup(stat) {
     const labels = state.labels;
     return kpiMarkup(labels.proc_col_cpu, esc(formatCpu(stat.cpu)), '')
         + kpiMarkup(labels.proc_col_memory, esc(formatBytes(stat.rss)), '')
+        + (stat.gpu === null || stat.gpu === undefined ? '' : kpiMarkup(labels.proc_col_gpu, esc(logic.formatUsagePercent(stat.gpu)), ''))
+        + (stat.io === null || stat.io === undefined ? '' : kpiMarkup(labels.proc_col_io, esc(logic.formatByteRate(stat.io)), ''))
         + kpiMarkup(labels.proc_col_uptime, esc(formatDurationShort(stat.uptime)), '');
 }
 

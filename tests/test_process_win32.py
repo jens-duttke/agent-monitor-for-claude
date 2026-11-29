@@ -25,11 +25,11 @@ if sys.platform == 'win32':
         TERMINAL_WINDOW_OWNERS,
         process_details,
         process_stats,
+        ticks_match_epoch,
         _classify_ancestry,
         _is_child_link_real,
         _meaningful_children,
         _sample_process,
-        _ticks_match_epoch,
     )
     from agent_monitor_for_claude.process_probe import probe
 
@@ -57,32 +57,32 @@ class TicksMatchTest(unittest.TestCase):
     def test_matching_times(self) -> None:
         epoch = time.time()
         ticks = _to_ticks(datetime.fromtimestamp(epoch))
-        self.assertTrue(_ticks_match_epoch(ticks, epoch))
+        self.assertTrue(ticks_match_epoch(ticks, epoch))
 
     def test_matching_filetime(self) -> None:
         epoch = time.time()
-        self.assertTrue(_ticks_match_epoch(_to_filetime(epoch), epoch))
+        self.assertTrue(ticks_match_epoch(_to_filetime(epoch), epoch))
 
     def test_small_clock_skew_tolerated(self) -> None:
         epoch = time.time()
         ticks = _to_ticks(datetime.fromtimestamp(epoch) + timedelta(seconds=5))
-        self.assertTrue(_ticks_match_epoch(ticks, epoch))
+        self.assertTrue(ticks_match_epoch(ticks, epoch))
 
     def test_small_clock_skew_tolerated_for_filetime(self) -> None:
         epoch = time.time()
-        self.assertTrue(_ticks_match_epoch(_to_filetime(epoch + 5), epoch))
+        self.assertTrue(ticks_match_epoch(_to_filetime(epoch + 5), epoch))
 
     def test_recycled_pid_mismatch(self) -> None:
         epoch = time.time()
         ticks = _to_ticks(datetime.fromtimestamp(epoch) - timedelta(hours=1))
-        self.assertFalse(_ticks_match_epoch(ticks, epoch))
+        self.assertFalse(ticks_match_epoch(ticks, epoch))
 
     def test_recycled_pid_mismatch_for_filetime(self) -> None:
         # Accepting either zero point must not blunt the recycled-PID guard: a
         # FILETIME from an hour ago is still a mismatch, and cannot accidentally
         # pass as a .NET tick count either.
         epoch = time.time()
-        self.assertFalse(_ticks_match_epoch(_to_filetime(epoch - 3600), epoch))
+        self.assertFalse(ticks_match_epoch(_to_filetime(epoch - 3600), epoch))
 
     def test_oversized_ticks_degrade_to_mismatch(self) -> None:
         # A corrupted registry procStart can exceed the representable date range;
@@ -90,8 +90,8 @@ class TicksMatchTest(unittest.TestCase):
         # (which would crash the whole snapshot).  The larger value is past the
         # float range, so it overflows the FILETIME reading too, not just the
         # date arithmetic of the .NET one.
-        self.assertFalse(_ticks_match_epoch(10 ** 20, time.time()))
-        self.assertFalse(_ticks_match_epoch(10 ** 400, time.time()))
+        self.assertFalse(ticks_match_epoch(10 ** 20, time.time()))
+        self.assertFalse(ticks_match_epoch(10 ** 400, time.time()))
 
 
 @_WINDOWS_ONLY

@@ -34,6 +34,57 @@ def _write_children(proc_dir: Path, pid: int, children: list[int], tasks: tuple[
         (task / 'children').write_text(' '.join(str(child) for child in children) + ' ' if index == 0 else '', encoding='ascii')
 
 
+class UsageCountersTests(unittest.TestCase):
+    def test_counters_convert_ticks_and_pages_and_skip_exited_processes(self) -> None:
+        table = {
+            7: procfs.ProcEntry(comm='bash', ppid=1, starttime=250, rss_pages=3, cpu_ticks=150),
+            8: procfs.ProcEntry(comm='gone', ppid=7, starttime=260, rss_pages=0, cpu_ticks=0, state='Z'),
+            9: procfs.ProcEntry(comm='odd', ppid=7, starttime=270, rss_pages=None, cpu_ticks=None),
+        }
+
+        counters = procfs.process_counters(table, 100, 4096)
+
+        self.assertEqual(sorted(counters), [7, 9])
+        self.assertEqual((counters[7].cpu_seconds, counters[7].memory_bytes, counters[7].started_at, counters[7].io_bytes), (1.5, 12288, 250.0, None))
+        self.assertEqual((counters[9].cpu_seconds, counters[9].memory_bytes), (None, None))
+
+    def test_io_sums_the_storage_bytes(self) -> None:
+        text = 'rchar: 99\nwchar: 99\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n'
+        self.assertEqual(procfs.parse_io(text), 12288)
+        self.assertIsNone(procfs.parse_io('rchar: 1\nread_bytes: 4096\n'))
+        self.assertIsNone(procfs.parse_io(''))
+
+    def test_an_unreadable_io_file_is_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc_dir = Path(tmp)
+            (proc_dir / '7').mkdir()
+            (proc_dir / '7' / 'io').write_text('read_bytes: 1\nwrite_bytes: 2\n', encoding='ascii')
+
+            self.assertEqual(procfs.read_io_bytes(proc_dir, 7), 3)
+            self.assertIsNone(procfs.read_io_bytes(proc_dir, 8))
+
+    def test_a_drm_fdinfo_names_its_client_engines_and_video_memory(self) -> None:
+        text = ('pos:\t0\ndrm-driver:\tamdgpu\ndrm-pdev:\t0000:03:00.0\ndrm-client-id:\t42\n'
+                'drm-memory-vram:\t2048 KiB\ndrm-engine-gfx:\t5000000 ns\ndrm-engine-compute:\t0 ns\n'
+                'drm-engine-capacity-gfx:\t2\ndrm-engine-dec:\tbad ns\n')
+
+        client, busy, vram = procfs.parse_drm_fdinfo(text)
+
+        self.assertEqual(client, ('0000:03:00.0', '42'))
+        self.assertEqual(busy, {'gfx': 5000000, 'compute': 0})
+        self.assertEqual(vram, 2048 * 1024)
+
+    def test_a_drm_fdinfo_without_client_id_has_no_stats(self) -> None:
+        client, busy, vram = procfs.parse_drm_fdinfo('pos:\t0\nflags:\t02\n')
+
+        self.assertIsNone(client)
+        self.assertEqual((busy, vram), ({}, 0))
+
+    def test_a_process_without_readable_descriptors_holds_no_gpu(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(procfs.read_drm_usage(Path(tmp), 7), ({}, 0))
+
+
 class StartTimesTests(unittest.TestCase):
     def test_a_start_is_the_boot_time_plus_its_ticks(self) -> None:
         table = {7: procfs.ProcEntry(comm='bash', ppid=1, starttime=250, rss_pages=0, cpu_ticks=0)}

@@ -286,6 +286,38 @@ class ProbeWslSessionsTests(unittest.TestCase):
             wsl.probe_wsl_sessions(root, [(1, None)])
 
 
+class WslUsageCountersTests(unittest.TestCase):
+    """Covers wsl_usage_counters: each live session's whole tree with its processor time and memory."""
+
+    def test_a_live_session_counts_its_whole_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as base:
+            root = _wsl_root(base)
+            _write_stat(root.proc_dir, 100, 'claude', 1, 5000, utime=300, stime=100, rss_pages=10)
+            _write_stat(root.proc_dir, 101, 'node', 100, 5000 + 500)          # a helper counts here too
+            _write_stat(root.proc_dir, 102, 'cargo', 100, 5000 + 60000)
+            _write_stat(root.proc_dir, 200, 'other', 1, 9000)
+
+            reading = wsl.wsl_usage_counters(root, [(100, 5000), (300, None)])
+
+        self.assertEqual(sorted(reading.sessions[100]), [100, 101, 102])
+        self.assertEqual(reading.sessions[100][0], 100)
+        self.assertNotIn(300, reading.sessions)
+        self.assertEqual(reading.processes[100].cpu_seconds, 4.0)
+        self.assertEqual(reading.processes[100].memory_bytes, 10 * procfs.DEFAULT_PAGE_SIZE)
+        self.assertFalse(reading.complete)
+        self.assertIsNone(reading.gpu)
+
+    def test_a_recycled_pid_has_no_tree_and_an_unreachable_distro_reads_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as base:
+            root = _wsl_root(base)
+            _write_stat(root.proc_dir, 100, 'claude', 1, 5000)
+            self.assertEqual(wsl.wsl_usage_counters(root, [(100, 4999)]).sessions, {})
+
+        gone = wsl.SessionRoot(origin='wsl:U', label='U', config_dir=Path('x'), proc_dir=None, claude_temp_dir=Path('x'))
+        self.assertEqual(wsl.wsl_usage_counters(gone, [(100, None)]).processes, {})
+        self.assertEqual(wsl.wsl_usage_counters(root, []).sessions, {})
+
+
 class WslProcessStatsTests(unittest.TestCase):
     """Covers wsl_process_stats: the same descendant/liveness rules as probe_wsl_sessions, plus
     memory/uptime read straight from procfs and CPU sampled against a prior call."""

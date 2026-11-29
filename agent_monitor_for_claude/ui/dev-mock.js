@@ -541,12 +541,12 @@ const __ramp = (span) => __secs() % span;
 window.__MOCK_PROC_STATS__ = {
     // helios-renderer-7e: a CMake build feeding a live viewer.
     13360: () => ([
-        { pid: 21804, name: 'cmake.exe', cpu: __wiggle(38, 22), rss: 214 * 1024 * 1024, uptime: 6 + __ramp(600) },
-        { pid: 22190, name: 'helios-viewer.exe', cpu: __wiggle(12, 8), rss: 486 * 1024 * 1024, uptime: 6 + __ramp(600) },
+        { pid: 21804, name: 'cmake.exe', cpu: __wiggle(38, 22), rss: 214 * 1024 * 1024, uptime: 6 + __ramp(600), gpu: 0, io: __wiggle(6e6, 4e6) },
+        { pid: 22190, name: 'helios-viewer.exe', cpu: __wiggle(12, 8), rss: 486 * 1024 * 1024, uptime: 6 + __ramp(600), gpu: __wiggle(31, 12), io: 0 },
     ]),
     // helios-renderer-c1: a single long-running test binary.
     30512: () => ([
-        { pid: 18664, name: 'helios-tests.exe', cpu: __wiggle(64, 20), rss: 158 * 1024 * 1024, uptime: 12 + __ramp(600) },
+        { pid: 18664, name: 'helios-tests.exe', cpu: __wiggle(64, 20), rss: 158 * 1024 * 1024, uptime: 12 + __ramp(600), gpu: __wiggle(6, 3), io: __wiggle(2e6, 1e6) },
     ]),
     // cipher-vault: an Argon2 sweep running under WSL - the Windows-side relays
     // read as idle, and the real load shows up as the shared WSL2-VM row.
@@ -555,6 +555,69 @@ window.__MOCK_PROC_STATS__ = {
         { pid: 27210, name: 'bash.exe', cpu: 0, rss: 8 * 1024 * 1024, uptime: 27 + __ramp(600) },
         { pid: 9000, name: 'vmmemWSL', cpu: __wiggle(180, 40), rss: 7.3 * 1024 * 1024 * 1024, uptime: null, kind: 'wsl_vm' },
     ]),
+};
+
+// --- resource usage preview (get_resource_usage) ---
+//
+// INVENTED figures for the Load grouping, the detail's figures and the list's
+// load notes, jittered per poll like the process panel above. Processor figures
+// are percent of one core, as the bridge reports them; `cores` scales them.
+const __MB = 1024 * 1024;
+const __GB = 1024 * __MB;
+const __sessionLoad = (pid, cpu, memory, io, gpu, processes, origin) => ({
+    origin: origin || 'local', pid: pid, cpu: __wiggle(cpu, cpu * 0.4), memory: memory, io: __wiggle(io, io * 0.6),
+    gpu: gpu === null ? null : __wiggle(gpu, gpu * 0.5), gpu_memory: gpu ? 640 * __MB : 0, processes: processes,
+});
+window.__MOCK_RESOURCE_USAGE__ = {
+    report: () => ({
+        cores: 32,
+        io_kind: 'io',
+        gpu: true,
+        system: {
+            cpu: __wiggle(1480, 260), memory_used: 71 * __GB, memory_total: 126 * __GB, gpu: __wiggle(34, 14), disk: __wiggle(38 * __MB, 30 * __MB),
+            network: [
+                { name: 'Ethernet', rx: 0, tx: 0 },
+                { name: 'WLAN', rx: __wiggle(1.6 * __MB, 1.2 * __MB), tx: __wiggle(220 * 1024, 160 * 1024) },
+            ],
+        },
+        sessions: [
+            __sessionLoad(13360, 420, 2.9 * __GB, 18 * __MB, 31, 9),
+            __sessionLoad(30512, 205, 1.2 * __GB, 2.4 * __MB, 6, 4),
+            __sessionLoad(29456, 4, 310 * __MB, 12 * 1024, 0, 3),
+            __sessionLoad(24880, 3, 280 * __MB, 4 * 1024, 0, 2),
+            __sessionLoad(27140, 38, 460 * __MB, 900 * 1024, 0, 5),
+            __sessionLoad(30980, 12, 390 * __MB, 60 * 1024, 0, 3),
+            __sessionLoad(21030, 1, 240 * __MB, 0, 0, 2),
+            __sessionLoad(26744, 1, 255 * __MB, 0, 0, 2),
+            __sessionLoad(28190, 0.5, 230 * __MB, 0, 0, 2),
+            __sessionLoad(18204, 2, 270 * __MB, 0, 0, 2),
+            __sessionLoad(22976, 9, 340 * __MB, 120 * 1024, 0, 3),
+            __sessionLoad(27640, 1, 250 * __MB, 0, 0, 2),
+            __sessionLoad(15188, 64, 610 * __MB, 1.1 * __MB, 0, 4),
+            __sessionLoad(20132, 1, 220 * __MB, 0, 0, 2),
+            __sessionLoad(12704, 0.5, 210 * __MB, 0, 0, 2),
+            __sessionLoad(4242, 140, 1.4 * __GB, 0, null, 6, 'wsl:Ubuntu'),
+        ],
+        others: {
+            cpu: __wiggle(380, 90), memory: 38 * __GB, io: __wiggle(9 * __MB, 6 * __MB), gpu: __wiggle(12, 6), gpu_memory: 3 * __GB, processes: 512,
+            orphans: [
+                {
+                    pid: 26424, name: 'bash.exe', cwd: 'D:\\Projects\\helios-renderer', command: 'bash.exe scripts/gate.sh --all',
+                    cpu: __wiggle(1150, 200), memory: 9.4 * __GB, io: __wiggle(12 * __MB, 6 * __MB), gpu: 0, gpu_memory: 0, processes: 18,
+                },
+                {
+                    pid: 41052, name: 'tail.exe', cwd: 'D:\\Projects\\aurora-realtime',
+                    command: 'tail.exe -f C:/Temp/claude/aurora-realtime/a2e/tasks/b7q2.output',
+                    cpu: 0, memory: 3 * __MB, io: 0, gpu: 0, gpu_memory: 0, processes: 1,
+                },
+            ],
+            top: [
+                { pid: 6912, name: 'antivirus.exe', cpu: __wiggle(110, 40), memory: 700 * __MB, io: 1.4 * __MB, gpu: 0 },
+                { pid: 2808, name: 'dwm.exe', cpu: __wiggle(30, 10), memory: 280 * __MB, io: 0, gpu: __wiggle(8, 4) },
+                { pid: 4, name: 'system', cpu: __wiggle(50, 20), memory: 20 * 1024, io: 0, gpu: 0 },
+            ],
+        },
+    }),
 };
 
 // Claude Desktop's groups (get_desktop_groups): one group of three sessions, and

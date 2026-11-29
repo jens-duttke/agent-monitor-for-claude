@@ -184,7 +184,7 @@ function loadGroupSubCollapsed() {
     }
 }
 
-const GROUPS = ['urgency', 'project', 'graph'];
+const GROUPS = ['urgency', 'project', 'graph', 'load'];
 
 function initListControls() {
     try {
@@ -194,11 +194,14 @@ function initListControls() {
         const folded = JSON.parse(localStorage.getItem('amc-graph-collapsed') || '[]');
         state.graphCollapsed = new Set(Array.isArray(folded) ? folded.filter((id) => typeof id === 'string') : []);
         state.graphLegend = localStorage.getItem('amc-graph-legend') !== '0';
+        state.graphLoadSort = localStorage.getItem('amc-graph-load-sort') === '1';
+        state.loadSort = storedLoadSort();
     } catch (e) {
         state.group = 'urgency';
         state.graphRange = logic.DEFAULT_GRAPH_RANGE;
         state.graphCollapsed = new Set();
         state.graphLegend = true;
+        state.graphLoadSort = false;
     }
     document.querySelectorAll('#group-switch [data-group]').forEach((button) => {
         button.addEventListener('click', () => setGroup(button.dataset.group));
@@ -239,6 +242,17 @@ function toggleGraphLegend() {
     state.graphLegend = !state.graphLegend;
     try {
         localStorage.setItem('amc-graph-legend', state.graphLegend ? '1' : '0');
+    } catch (e) { /* storage unavailable */ }
+    if (state.last) {
+        render(state.last);
+    }
+}
+
+// Stack the graph's sessions busiest first, or in the list's order.
+function toggleGraphLoadSort() {
+    state.graphLoadSort = !state.graphLoadSort;
+    try {
+        localStorage.setItem('amc-graph-load-sort', state.graphLoadSort ? '1' : '0');
     } catch (e) { /* storage unavailable */ }
     if (state.last) {
         render(state.last);

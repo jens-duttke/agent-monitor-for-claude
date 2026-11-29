@@ -432,6 +432,11 @@ body.group-graph .workspace {
     grid-template-columns: minmax(420px, 1.25fr) 0 minmax(380px, 1fr);
 }
 
+/* The load table needs room for its figure columns. */
+body.group-load .workspace {
+    grid-template-columns: minmax(520px, 1.4fr) 0 minmax(380px, 1fr);
+}
+
 /* A width the splitter set (actions.js): never so wide the detail falls below its minimum. */
 body.list-sized .workspace {
     grid-template-columns: min(var(--list-width), calc(100% - 320px)) 0 minmax(0, 1fr);
@@ -3737,6 +3742,330 @@ body.compact .item:not(.is-history):not(.no-window) {
     cursor: help;
 }
 
+/* --- Load: what each session costs the machine ---
+   The machine's tiles over a table of the sessions, busiest first, then the
+   orphaned process trees and the other processes. Each figure is a number over
+   its curve; a cell's background deepens with its share, as in the Task Manager. */
+
+:root {
+    --c-load-cpu: #5aa9f0;
+    --c-load-memory: #a68bff;
+    --c-load-gpu: #4cc3c3;
+    --c-load-io: #5fcf7a;
+    --c-load-net: #e3a03a;
+    /* The heat behind a busy figure, from a faint tint to a strong one. */
+    --heat: 227, 160, 58;
+}
+
+.spark {
+    display: block;
+    width: 100%;
+    height: 24px;
+    overflow: visible;
+    --spark: var(--fg-faint);
+
+    &.spark-cpu { --spark: var(--c-load-cpu); }
+    &.spark-memory { --spark: var(--c-load-memory); }
+    &.spark-gpu { --spark: var(--c-load-gpu); }
+    &.spark-io { --spark: var(--c-load-io); }
+    &.spark-net { --spark: var(--c-load-net); }
+
+    .spark-area {
+        fill: var(--spark);
+        fill-opacity: 0.18;
+    }
+
+    .spark-line {
+        fill: none;
+        stroke: var(--spark);
+        stroke-width: 1.25;
+        stroke-linejoin: round;
+        vector-effect: non-scaling-stroke;
+    }
+}
+
+.heat-1 { --heat-alpha: 0.08; }
+.heat-2 { --heat-alpha: 0.15; }
+.heat-3 { --heat-alpha: 0.24; }
+.heat-4 { --heat-alpha: 0.34; }
+.heat-5 { --heat-alpha: 0.46; }
+
+/* The machine's figures, one tile each, above the table. */
+.usage-system {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+    width: 100%;
+
+    &.usage-waiting {
+        display: block;
+        color: var(--fg-faint);
+    }
+}
+
+.usage-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+}
+
+.usage-tile {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+    padding: 8px 10px 9px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+
+    .usage-tile-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+        min-width: 0;
+    }
+
+    .usage-tile-label {
+        overflow: hidden;
+        font-size: 10.5px;
+        font-weight: 650;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: var(--fg-faint);
+    }
+
+    .usage-tile-value {
+        flex: none;
+        font-size: 14px;
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
+        color: var(--fg-heading);
+    }
+
+    .spark {
+        height: 30px;
+    }
+
+    .usage-tile-sub {
+        overflow: hidden;
+        font-size: 11px;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: var(--fg-dim);
+    }
+}
+
+/* One grid for the head and every row, so the columns line up. */
+.load-table {
+    --load-columns: minmax(0, 1fr) repeat(4, minmax(84px, 110px));
+    font-size: 12.5px;
+
+    .load-head {
+        display: grid;
+        grid-template-columns: var(--load-columns);
+        gap: 2px;
+        padding: 6px 14px;
+        border-bottom: 1px solid var(--border);
+        font-size: 10.5px;
+        font-weight: 650;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--fg-faint);
+
+    }
+
+    .load-row,
+    .load-row.item,
+    .load-heading {
+        display: grid;
+        grid-template-columns: var(--load-columns);
+        grid-template-areas: none;
+        align-items: center;
+        gap: 2px;
+        padding: 4px 14px;
+    }
+
+    .load-row {
+        border-top: 1px solid var(--border);
+    }
+
+    .load-heading {
+        padding-top: 14px;
+        font-size: 10.5px;
+        font-weight: 650;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--fg-faint);
+
+        & span {
+            cursor: help;
+        }
+    }
+
+    .load-name {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        grid-template-rows: auto auto;
+        column-gap: 8px;
+        align-items: center;
+        min-width: 0;
+    }
+
+    .load-dot {
+        grid-row: 1 / 3;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--s, var(--c-completed));
+    }
+
+    .load-title {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-weight: 600;
+        color: var(--fg-heading);
+    }
+
+    .load-sub {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-size: 11px;
+        color: var(--fg-faint);
+    }
+
+    .load-cells {
+        display: contents;
+    }
+
+    .load-orphan {
+        --s: var(--c-awaiting_permission);
+
+        /* The session the tree came from, set apart from the faint line around it:
+           bolder and a step lighter, without reaching the title's brightness. */
+        .load-from-name {
+            font-weight: 600;
+            color: var(--fg-dim);
+        }
+
+        .load-title {
+            font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+            font-weight: 500;
+        }
+    }
+
+    .load-others .load-title {
+        font-weight: 600;
+    }
+
+    .load-process {
+        .load-title {
+            font-weight: 500;
+            color: var(--fg);
+        }
+    }
+}
+
+/* A column head of the load table: a click sorts by its column, a second one
+   turns the order around; the sorted one is marked with its direction. */
+.load-sort {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    min-width: 0;
+    padding: 2px 6px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    color: inherit;
+    cursor: pointer;
+
+    &:hover {
+        background: var(--surface-hover);
+        color: var(--fg-dim);
+    }
+
+    &.active {
+        color: var(--fg-heading);
+    }
+
+    &.load-sort-name {
+        justify-content: flex-start;
+        padding-left: 0;
+    }
+
+    .load-sort-label {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    .load-sort-mark {
+        flex: none;
+        font-size: 8px;
+    }
+}
+
+/* A figure over its curve; the background shows how hot it is. */
+.load-cell {
+    position: relative;
+    display: grid;
+    align-items: center;
+    min-height: 34px;
+    padding: 0 6px;
+    overflow: hidden;
+    border-radius: 5px;
+    background: rgba(var(--heat), var(--heat-alpha, 0));
+
+    /* The curve in the lower part, so the figure above it stays legible. An
+       SVG with `height: auto` takes its height from the viewBox's aspect ratio,
+       not from `top` and `bottom`, so the height is set from the cell's. */
+    .spark {
+        position: absolute;
+        top: 14px;
+        left: 0;
+        width: 100%;
+        height: calc(100% - 16px);
+        opacity: 0.8;
+    }
+
+    .load-num {
+        position: relative;
+        align-self: start;
+        padding-top: 2px;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        color: var(--fg);
+    }
+}
+
+/* A list entry's load, once it is a noticeable share of the machine. */
+.meta-load {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 4px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    background: rgba(var(--heat), var(--heat-alpha, 0));
+    cursor: help;
+}
+
+/* A session box's processor load along its foot. */
+.graph .gnode .gnode-load {
+    stroke: rgb(var(--heat));
+    stroke-opacity: calc(0.45 + var(--heat-alpha, 0));
+    stroke-width: 2;
+    stroke-linecap: round;
+}
+
 /* --- Narrow window: list or detail ---
    From 800px both panes fit: the list's 320px minimum beside a detail of 480,
    and the graph grouping's 420 + 380. */
@@ -3744,7 +4073,8 @@ body.compact .item:not(.is-history):not(.no-window) {
 @media (max-width: 799px) {
     .workspace,
     body.list-sized .workspace,
-    body.group-graph .workspace {
+    body.group-graph .workspace,
+    body.group-load .workspace {
         grid-template-columns: minmax(0, 1fr);
     }
 
