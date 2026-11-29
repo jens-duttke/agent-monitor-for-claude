@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-29
+
 ### Added
 - [Pinned sessions and Desktop groups](https://github.com/jens-duttke/agent-monitor-for-claude/issues/13) - pin a session from its menu, the details or *P* to keep it at the top, also after it ends. On Windows, your Claude Desktop groups and pins appear as sections of their own, and sessions archived in Desktop move to a new *Archived* section. (thanks to [@jeroenbu](https://github.com/jeroenbu) for the contribution)
 - [Where a Claude Desktop session came from](https://github.com/jens-duttke/agent-monitor-for-claude/issues/20) - on Windows, a session that Claude Desktop started or forked from another shows *Started from* or *Forked from* on its list entry and in its details, and the other session lists what it started. The graph links the two; a linked session outside the time window is drawn dimmed. (thanks to [@jeroenbu](https://github.com/jeroenbu) for the contribution)
@@ -440,7 +442,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 13 languages, auto-detected from the system locale.
 - Optional settings file to tune the poll interval and window size.
 
-[Unreleased]: https://github.com/jens-duttke/agent-monitor-for-claude/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/jens-duttke/agent-monitor-for-claude/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/jens-duttke/agent-monitor-for-claude/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/jens-duttke/agent-monitor-for-claude/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jens-duttke/agent-monitor-for-claude/compare/v0.13.0...v1.0.0
 [0.13.0]: https://github.com/jens-duttke/agent-monitor-for-claude/compare/v0.12.0...v0.13.0
