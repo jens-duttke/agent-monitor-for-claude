@@ -4568,3 +4568,46 @@ test('groupSubheadMarkup: a folding button with the section dot, html safety', (
     const hostile = logic.groupSubheadMarkup({ key: '"><img src=x>', labelKey: 'x', foldKey: '"><script>', sessions: [] }, {});
     assert.doesNotMatch(hostile, /<img|<script/);
 });
+
+/* --- commands left in the background, sessions a reply links to --- */
+
+const BACKGROUND = { process_age_seconds: 5000, child_count: 2, background_tasks: [
+    { label: 'Wait for memory', age_seconds: 900, expires_in_seconds: null },
+    { label: 'Gates', age_seconds: 60, expires_in_seconds: 1200 },
+] };
+
+test('a finished turn names the newest command it left running, since when, and how many more', () => {
+    const session = logic.buildSession(raw({ ...BACKGROUND, last_reply: 'Done.' }), {}, null);
+    assert.equal(session.status, 'processing');
+    assert.deepEqual(session.activity, { kind: 'background', text: 'Gates (+1)', since: 60 });
+    assert.deepEqual(session.background_tasks.map((task) => task.label), ['Gates', 'Wait for memory']);
+});
+
+test('a background task that cannot still run is not listed', () => {
+    const labels = (overrides) => logic.backgroundTasksOf(raw({ ...BACKGROUND, ...overrides })).map((task) => task.label);
+    // No process of the session runs, or the session ended.
+    assert.deepEqual(labels({ child_count: 0 }), []);
+    assert.deepEqual(labels({ alive: false }), []);
+    // Started before a reopen.
+    assert.deepEqual(labels({ process_age_seconds: 100 }), ['Gates']);
+    // A monitor past its lifetime, and records of another shape.
+    assert.deepEqual(labels({ background_tasks: [{ label: 'x', age_seconds: 5, expires_in_seconds: -1 }, null, {}, { label: 7 }] }), []);
+    assert.deepEqual(labels({ background_tasks: 'x' }), []);
+});
+
+test('a link to another session shows on a finished turn and never changes its status', () => {
+    const build = (overrides) => logic.buildSession(raw({ session_id: 'a', mentions: ['b', 'a', 7], ...overrides }), {}, null);
+    assert.equal(build({}).status, 'awaiting_input');
+    assert.deepEqual(build({}).mentions, ['b']);
+    assert.deepEqual(build({ native_status: 'busy' }).mentions, []);
+    assert.deepEqual(build({ mentions: undefined }).mentions, []);
+});
+
+test('the mention figure names known sessions with their status and escapes them', () => {
+    const infoOf = (id) => ({ b: { name: '<img src=x>', status: 'Working' }, c: { name: 'C"', status: '' } }[id] || null);
+    const html = logic.mentionMetaMarkup(['gone', 'b', 'c'], infoOf, { mentioned_sessions: 'Mentions' });
+    assert.match(html, /&lt;img src=x&gt; \(Working\) \(\+1\)/);
+    assert.doesNotMatch(html, /<img|C""/);
+    assert.equal(logic.mentionMetaMarkup(['gone'], infoOf, {}), '');
+    assert.equal(logic.mentionMetaMarkup(undefined, infoOf, {}), '');
+});

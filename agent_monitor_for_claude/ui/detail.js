@@ -15,10 +15,10 @@
 // poll. `key` is the session they were checked for.
 const detailPaths = { key: null, isNew: false, transcript: '', scratchpad: '' };
 
-const DETAIL_BLOCKS = ['now', 'hits', 'usage', 'proc', 'plan', 'git', 'media', 'agents', 'activity', 'cost', 'session'];
+const DETAIL_BLOCKS = ['now', 'background', 'hits', 'usage', 'proc', 'plan', 'git', 'media', 'agents', 'activity', 'cost', 'session'];
 // A block that spans the pane's width instead of sharing a row: the live ones,
 // and a subagent's task and result, which read top to bottom.
-const WIDE_BLOCKS = new Set(['now', 'hits', 'usage', 'proc', 'procinfo', 'git', 'media', 'task', 'result', 'activity', 'session']);
+const WIDE_BLOCKS = new Set(['now', 'background', 'hits', 'usage', 'proc', 'procinfo', 'git', 'media', 'task', 'result', 'activity', 'session']);
 
 // The selected session's uncommitted changes, asked of git on selection and
 // again every GIT_REFRESH_MS while it stays selected - never on the poll.
@@ -99,6 +99,9 @@ function renderDetail() {
     const gitBlock = pane.querySelector('.block-git');
     updateBlock(gitBlock, state.labels.block_git, gitNote(git), gitBodyMarkup(git, session));
     updateMediaBlock(pane, session, null);
+    const background = pane.querySelector('.block-background');
+    updateBlock(background, state.labels.block_background, '', backgroundBodyMarkup(session));
+    fillTicks(background);
     updateBlock(pane.querySelector('.block-agents'), state.labels.block_agents, '', agentsBodyMarkup(session));
     updateBlock(pane.querySelector('.block-cost'), state.labels.block_cost, session.usage_compact || '', costBodyMarkup(session));
     updateBlock(pane.querySelector('.block-session'), state.labels.block_session, '', sessionBodyMarkup(session));
@@ -475,6 +478,7 @@ function factsMarkup(session) {
     const host = hostText(session);
     parts.push(fact(labels.fact_host, host ? esc(host) : '',
         session.wsl ? fmt(labels.host_wsl_tip, { distro: session.origin_label || 'WSL' }) : ''));
+    parts.push(fact(labels.mentioned_sessions, mentionsMarkup(session)));
     parts.push(fact(labels.fact_model, session.model ? esc(session.model) : ''));
     parts.push(fact(labels.fact_effort, session.effort ? esc(session.effort) : ''));
     parts.push(fact(labels.fact_speed, session.fast_mode ? esc(labels.speed_fast || '') : ''));
@@ -865,6 +869,36 @@ function agentsBodyMarkup(session) {
         lines.push('<div class="line-sub">' + esc(fmt(labels.subagents_finished, { count: session.subagents_done })) + '</div>');
     }
     return lines.length > 0 ? '<div class="line-list">' + lines.join('') + '</div>' : '';
+}
+
+// The commands the session left running, each with since when and, for a
+// monitor, how long it still watches.
+function backgroundBodyMarkup(session) {
+    const lines = (session.background_tasks || []).map((task) => '<div class="agent-line"><i></i><span>' + esc(task.label) + '</span>'
+        + '<span class="background-times">' + tickMarkup(task.age_seconds, state.receivedAt)
+        + (task.expires_in_seconds !== null
+            ? '<span>' + esc(fmt(state.labels.background_left, { time: logic.formatAge(task.expires_in_seconds, state.labels) })) + '</span>' : '')
+        + '</span></div>');
+    return lines.length > 0 ? '<div class="line-list">' + lines.join('') + '</div>' : '';
+}
+
+// The sessions the last reply links to, each a link with its status.
+function mentionsMarkup(session) {
+    return (session.mentions || []).map((id) => {
+        const info = mentionedSession(id);
+        return info ? lineageLinkMarkup(id) + (info.status ? ' (' + esc(info.status) + ')' : '') : '';
+    }).filter(Boolean).join(', ');
+}
+
+// A mentioned session's title and status label, or null for one Agent Monitor
+// does not know; the status is empty for one that is not listed.
+function mentionedSession(sessionId) {
+    const name = lineageSessionName(sessionId);
+    if (name === null) {
+        return null;
+    }
+    const listed = Array.from(state.sessionsByKey.values()).find((session) => session.session_id === sessionId);
+    return { name: name || sessionId.slice(0, 8), status: listed ? listed.status_label || '' : '' };
 }
 
 // How the cost divides (main conversation, subagents, skills, web searches),

@@ -3118,6 +3118,8 @@ function buildSession(raw, labels, prices) {
         hook_errors: alive ? hookErrorsOf(raw) : [],
         current_tool: call,
         activity: activityOf(raw, status, call, labels),
+        background_tasks: backgroundTasksOf(raw),
+        mentions: mentionsOf(raw, status),
         last_reply: typeof raw.last_reply === 'string' ? raw.last_reply : '',
         plan_items: alive ? planItemsOf(raw) : [],
         lines: linesOf(raw),
@@ -3452,8 +3454,8 @@ function toolCallLine(call) {
 }
 
 // The one line the list shows under a session's title: what it waits on, what
-// it runs (with since when), or what it last said. Null when there is nothing
-// to say. `call` is the session's current call (see buildSession).
+// it runs or left running in the background (with since when), or what it last
+// said. Null when there is nothing to say. `call` is the session's current call (see buildSession).
 function activityOf(raw, status, call, labels) {
     const strings = labels || {};
     if (status === 'awaiting_permission' && call) {
@@ -3469,11 +3471,69 @@ function activityOf(raw, status, call, labels) {
     if (ACTIVITY_RUNNING.has(status) && call) {
         return { kind: 'tool', text: toolCallLine(call), since: call.age_seconds };
     }
+    if (status === 'processing') {
+        const tasks = backgroundTasksOf(raw);
+        if (tasks.length > 0) {
+            const more = tasks.length > 1 ? ' (+' + (tasks.length - 1) + ')' : '';
+            return { kind: 'background', text: tasks[0].label + more, since: tasks[0].age_seconds };
+        }
+    }
     const reply = firstLine(raw.last_reply);
     if (reply && ACTIVITY_REPLY.has(status)) {
         return { kind: 'reply', text: reply, since: null };
     }
     return null;
+}
+
+// The commands the session left running in the background, newest first, as
+// {label, age_seconds, expires_in_seconds}. Whether one waits for something or
+// computes cannot be told, so nothing here claims either. A task whose end was
+// never recorded would linger, so none is listed unless a process of the
+// session runs; one started before that process belongs to an earlier one that
+// took it along, and a monitor past its lifetime has ended.
+function backgroundTasksOf(raw) {
+    if (!raw || raw.alive !== true || !childRunning(raw)) {
+        return [];
+    }
+    const processAge = finiteOrNull(raw.process_age_seconds);
+    const result = [];
+    for (const task of Array.isArray(raw.background_tasks) ? raw.background_tasks : []) {
+        if (!task || typeof task.label !== 'string' || !task.label) {
+            continue;
+        }
+        const age = finiteOrNull(task.age_seconds);
+        const expires = finiteOrNull(task.expires_in_seconds);
+        if ((expires !== null && expires <= 0) || (age !== null && processAge !== null && age > processAge)) {
+            continue;
+        }
+        result.push({ label: task.label, age_seconds: age, expires_in_seconds: expires });
+    }
+    return result.sort((a, b) => (a.age_seconds ?? Infinity) - (b.age_seconds ?? Infinity));
+}
+
+// The sessions a finished turn's last reply links to. Only then does the reply
+// say where the session stands; it is a pointer, never proof of waiting, so it
+// does not touch the status.
+const MENTION_STATUSES = new Set(['awaiting_input', 'processing']);
+
+function mentionsOf(raw, status) {
+    if (!MENTION_STATUSES.has(status) || !Array.isArray(raw.mentions)) {
+        return [];
+    }
+    return raw.mentions.filter((id) => typeof id === 'string' && id && id !== raw.session_id);
+}
+
+// A list entry's figure for the sessions its last reply links to: the first by
+// title and status, the others counted. `infoOf(id)` gives {name, status}, or
+// null for a session Agent Monitor does not know, which is left out.
+function mentionMetaMarkup(ids, infoOf, labels) {
+    const texts = (ids || []).map(infoOf).filter(Boolean).map((info) => info.name + (info.status ? ' (' + info.status + ')' : ''));
+    if (texts.length === 0) {
+        return '';
+    }
+    const key = (labels || {}).mentioned_sessions || '';
+    return '<span class="meta-lineage"' + attr('data-tip', key + '\n' + texts.join('\n')) + '><span class="meta-lineage-key">' + esc(key) + '</span> '
+        + esc(texts[0] + (texts.length > 1 ? ' (+' + (texts.length - 1) + ')' : '')) + '</span>';
 }
 
 // The plan's steps with their texts, as Claude Desktop's plan tool set them.
@@ -6278,6 +6338,9 @@ const AMC_LOGIC = {
     deriveStatus,
     refineWithNative,
     refineWithBackgroundWork,
+    backgroundTasksOf,
+    mentionsOf,
+    mentionMetaMarkup,
     refineWithWakeup,
     wakeupPending,
     activeWorkflows,

@@ -29,10 +29,11 @@ This module is the privacy boundary of the application.  The snapshot path
 (:func:`state_for`, :func:`history_state_for` and the full scan behind them)
 carries no conversation content beyond named, length-capped display fields:
 the title, the call a session runs or waits on (``current_tool``), the newest
-reply's text (``last_reply``), the plan's steps, a failing hook's first error
-line, the peers of a message, and the first line of the CLI's own wording of
-an API error, a retry or a refusal.  A file-writing call's path is only
-counted.  The on-request reads for the one session or agent the details show -
+reply's text (``last_reply``), the plan's steps, the description of a command
+left running in the background, a failing hook's first error line, the peers of
+a message, and the first line of the CLI's own wording of an API error, a retry
+or a refusal.  Of the sessions a reply links to, only the ids are taken.  A
+file-writing call's path is only counted.  The on-request reads for the one session or agent the details show -
 :func:`full_texts`, :func:`agent_steps`, :func:`session_steps`,
 :func:`final_reply`, :func:`hook_failures`, :func:`media_index` and
 :func:`media_image` - deliberately return tool inputs, results, reply text, a
@@ -233,6 +234,7 @@ _TASK_NOTIFICATION_ORIGIN = 'task-notification'
 _TASK_NOTIFICATION_END = '<summary>'
 _TASK_NOTIFICATION_HEAD_CHARS = 2000
 _TASK_AGENT_ID = re.compile(r'<task-id>(a[0-9a-f]{12,24})</task-id>')
+_TASK_ID = re.compile(r'<task-id>([A-Za-z0-9_-]{1,64})</task-id>')
 _TASK_STATUS = re.compile(r'<status>([a-z_]{1,20})</status>')
 _TASK_OUTCOMES = frozenset({'completed', 'stopped', 'killed', 'failed'})
 # The tools a subagent ends its work with, handing its result to the session:
@@ -265,6 +267,20 @@ _MAX_TOOL_IDS = 500
 # A command's own exit status, as Claude Code opens a failed command's result.
 _EXIT_CODE = re.compile(r'^\s*Exit code (\d{1,4})\b')
 _MAX_PENDING_LAUNCHES = 50
+# The commands left running in the background.  A shell call can become one
+# without asking for it (Claude Code moves a slow command there), so every shell
+# call is remembered until its result says whether it names a background task; a
+# ``Monitor`` call always starts one, with a lifetime of its own.  A task ends
+# with a task notification that carries a status, or with a ``TaskStop`` call.
+_SHELL_TOOLS = frozenset({'Bash', 'PowerShell'})
+_MONITOR_TOOL = 'Monitor'
+_TASK_TOOLS = _SHELL_TOOLS | {_MONITOR_TOOL}
+_TASK_STOP_TOOL = 'TaskStop'
+_MAX_BACKGROUND_TASKS = 50
+# A link to another Claude Desktop session, as a reply writes it:
+# ``[title](#local_<uuid>)``.  Only the id is taken.
+_SESSION_LINK = re.compile(r'\]\(#(local_[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\)')
+_MAX_MENTIONS = 5
 # How much of a session's own transcript its activity reads: the newest steps
 # of a conversation that can run to hundreds of megabytes.
 _SESSION_STEPS_TAIL_BYTES = 2 * 1024 * 1024
@@ -412,7 +428,7 @@ class _Node(msgspec.Struct, gc=False):
 
 
 class _ToolInput(_Node):
-    """The control values of a tool call's input; its text (a file's content, a command, a prompt) is never decoded."""
+    """The control values of a tool call's input; its text (a file's content, a prompt) is never decoded, a command's only when read."""
 
     file_path: Any = msgspec.UNSET
     notebook_path: Any = msgspec.UNSET
@@ -420,6 +436,8 @@ class _ToolInput(_Node):
     run_in_background: Any = msgspec.UNSET
     to: Any = msgspec.UNSET
     recipient: Any = msgspec.UNSET
+    description: msgspec.Raw | msgspec.UnsetType = msgspec.UNSET
+    command: msgspec.Raw | msgspec.UnsetType = msgspec.UNSET
 
 
 class _Block(_Node):
@@ -446,7 +464,10 @@ class _Message(_Node):
 
 
 class _ToolResult(_Node):
-    """An entry's ``toolUseResult``: counts, an edit's patch, a subagent's id and launch; a created file's content only when read."""
+    """An entry's ``toolUseResult``: counts, an edit's patch, a subagent's id and launch, a background task's id and lifetime.
+
+    A created file's content is decoded only when read.
+    """
 
     type: Any = msgspec.UNSET
     searchCount: Any = msgspec.UNSET
@@ -455,6 +476,11 @@ class _ToolResult(_Node):
     agentId: Any = msgspec.UNSET
     status: Any = msgspec.UNSET
     isAsync: Any = msgspec.UNSET
+    backgroundTaskId: Any = msgspec.UNSET
+    taskId: Any = msgspec.UNSET
+    task_id: Any = msgspec.UNSET
+    timeoutMs: Any = msgspec.UNSET
+    persistent: Any = msgspec.UNSET
     content: msgspec.Raw | msgspec.UnsetType = msgspec.UNSET
 
 
@@ -564,6 +590,10 @@ class _ScanState:
     # often it failed; the tool each recent call id belongs to.
     tool_uses: dict[str, list] = field(default_factory=dict)
     tool_names_by_id: dict[str, str] = field(default_factory=dict)
+    # The commands running in the background, by task id, and the calls whose
+    # result has yet to say whether they do (tool-use id -> the task they would be).
+    background_tasks: dict[str, BackgroundTask] = field(default_factory=dict)
+    pending_tasks: dict[str, BackgroundTask] = field(default_factory=dict)
     # Memoized run-compressed timelines, one per value field, each kept with the
     # event count it was built from.  Deliberately the last field, so the
     # positional ``copy()`` below stays correct without carrying it over - a copy
@@ -614,6 +644,7 @@ class _ScanState:
             list(self.messages), list(self.worktree_paths), self.started_at, self.tool_calls,
             self.sidechain_lines_added, self.sidechain_lines_removed, dict(self.agent_launches), dict(self.pending_launches),
             {name: list(use) for name, use in self.tool_uses.items()}, dict(self.tool_names_by_id),
+            dict(self.background_tasks), dict(self.pending_tasks),
         )
 
     def usage(self) -> UsageScan:
@@ -660,6 +691,7 @@ class _ScanResult:
     sidechain_lines_added: int
     sidechain_lines_removed: int
     tool_uses: dict[str, tuple[int, float | None, int]]
+    background_tasks: tuple[BackgroundTask, ...]
 
 
 @dataclass(frozen=True)
@@ -843,6 +875,16 @@ class AgentLaunch:
 
 
 @dataclass(frozen=True)
+class BackgroundTask:
+    """A command the session left running: its description, when it was started and, for a monitor, when it expires (POSIX seconds)."""
+
+    kind: str
+    label: str
+    started_at: float
+    expires_at: float | None = None
+
+
+@dataclass(frozen=True)
 class Artifact:
     """An artifact the session published: its title and address as Claude Code recorded them."""
 
@@ -941,6 +983,8 @@ class TranscriptState:
     current_tool: ToolCall | None = None
     current_tool_at: float | None = None
     last_reply: str | None = None
+    # The Claude Desktop sessions that reply links to (``local_<uuid>`` ids).
+    mentions: tuple[str, ...] = ()
     plan_items: tuple[PlanItem, ...] = ()
     # From the full scan: lines the session's edits added and removed (its
     # subagents' included), the intervals it worked (start, end), and the
@@ -957,6 +1001,8 @@ class TranscriptState:
     agent_launches: dict[str, AgentLaunch] = field(default_factory=dict)
     # Each tool the conversation called: how often, and when last (full scan).
     tool_uses: dict[str, tuple[int, float | None, int]] = field(default_factory=dict)
+    # The commands still running in the background, oldest first (full scan).
+    background_tasks: tuple[BackgroundTask, ...] = ()
     files_edited: int | None = None
     compactions: int | None = None
     age_seconds: float | None = None
@@ -1040,7 +1086,8 @@ def state_for(root: SessionRoot, session_id: str, cwd: str) -> TranscriptState:
                    files_edited=scan.files_edited, compactions=scan.compactions, artifacts=scan.artifacts,
                    lines_added=scan.lines_added, lines_removed=scan.lines_removed,
                    work_intervals=scan.work_intervals, turn_open_since=scan.turn_open_since, messages=scan.messages,
-                   worktree_paths=scan.worktree_paths, agent_launches=scan.agent_launches, tool_uses=scan.tool_uses)
+                   worktree_paths=scan.worktree_paths, agent_launches=scan.agent_launches, tool_uses=scan.tool_uses,
+                   background_tasks=scan.background_tasks)
 
 
 def full_texts(root: SessionRoot, session_id: str, cwd: str) -> TranscriptState | None:
@@ -1908,6 +1955,7 @@ def _parse(lines: list[str], full: bool = False) -> TranscriptState:
     last_tool_block: dict | None = None
     last_tool_at: float | None = None
     last_reply: str | None = None
+    mentions: tuple[str, ...] = ()
     details = _TailDetails()
 
     for line in lines:
@@ -2012,6 +2060,7 @@ def _parse(lines: list[str], full: bool = False) -> TranscriptState:
                 reply = _reply_text(content, full)
                 if reply:
                     last_reply = reply
+                    mentions = _session_links(content)
                 message_id = message.get('id')
                 if message_id is None or message_id != batch_message_id:
                     batch = []
@@ -2128,6 +2177,7 @@ def _parse(lines: list[str], full: bool = False) -> TranscriptState:
         current_tool=current_tool,
         current_tool_at=last_tool_at if current_tool is not None else None,
         last_reply=last_reply,
+        mentions=mentions,
         **details.state_fields(),
     )
 
@@ -2968,6 +3018,7 @@ def _scan_result(state: _ScanState) -> _ScanResult:
         sidechain_lines_added=state.sidechain_lines_added,
         sidechain_lines_removed=state.sidechain_lines_removed,
         tool_uses=_tool_use_tuples(state.tool_uses),
+        background_tasks=tuple(state.background_tasks.values()),
     )
 
 
@@ -3224,6 +3275,7 @@ def _note_user_entry(entry: dict, state: _ScanState) -> None:
     state.lines_added += added
     state.lines_removed += removed
     _note_agent_launch(entry, content, state)
+    _note_task_result(entry, content, state)
 
     origin = entry.get('origin')
     _note_peer_message(origin, at, state)
@@ -3357,6 +3409,54 @@ def _note_agent_call(block: dict, state: _ScanState) -> None:
         state.pending_launches.pop(next(iter(state.pending_launches)))
 
 
+def _note_task_call(block: dict, at: float | None, state: _ScanState) -> None:
+    """Remember a shell or monitor call until its result says whether it runs in the background."""
+    tool_use_id = block.get('id')
+    tool_input = block.get('input')
+    if at is None or not isinstance(tool_use_id, str) or not isinstance(tool_input, _JSON_OBJECT):
+        return
+
+    label = _first_line(tool_input.get('description')) or _first_line(tool_input.get('command'))
+    kind = 'monitor' if block.get('name') == _MONITOR_TOOL else 'command'
+    state.pending_tasks[tool_use_id] = BackgroundTask(kind, _clip(label, _NAME_MAX_CHARS), at)
+    while len(state.pending_tasks) > _MAX_PENDING_LAUNCHES:
+        state.pending_tasks.pop(next(iter(state.pending_tasks)))
+
+
+def _note_task_result(entry: dict, content: object, state: _ScanState) -> None:
+    """Record the background task a call's result names, or drop the one a ``TaskStop`` call ended."""
+    tool_use_id = next((block.get('tool_use_id') for block in (content if isinstance(content, list) else ())
+                        if isinstance(block, _JSON_OBJECT) and block.get('type') == 'tool_result'), None)
+    if not isinstance(tool_use_id, str):
+        return
+
+    task = state.pending_tasks.pop(tool_use_id, None)
+    result = entry.get('toolUseResult')
+    if not isinstance(result, _JSON_OBJECT):
+        return
+
+    if task is None:
+        stopped = result.get('task_id')
+        if isinstance(stopped, str) and state.tool_names_by_id.get(tool_use_id) == _TASK_STOP_TOOL:
+            state.background_tasks.pop(stopped, None)
+        return
+
+    task_id = result.get('taskId' if task.kind == 'monitor' else 'backgroundTaskId')
+    if not isinstance(task_id, str) or not task_id:
+        return
+
+    # A monitor that runs out ends without a status, so its lifetime is what drops it.
+    timeout = result.get('timeoutMs')
+    if task.kind == 'monitor' and result.get('persistent') is not True and _is_amount(timeout) and timeout > 0:
+        task = replace(task, expires_at=task.started_at + timeout / 1000)
+    for known_id, known in list(state.background_tasks.items()):
+        if known.expires_at is not None and known.expires_at <= task.started_at:
+            del state.background_tasks[known_id]
+    state.background_tasks[task_id] = task
+    while len(state.background_tasks) > _MAX_BACKGROUND_TASKS:
+        state.background_tasks.pop(next(iter(state.background_tasks)))
+
+
 def _note_queued_message(entry: dict, state: _ScanState) -> None:
     """Log a peer's message that arrived while a turn ran: Claude Code queues it as a ``queued_command`` attachment instead of a prompt."""
     attachment = entry.get('attachment')
@@ -3384,16 +3484,20 @@ def _is_task_notification(origin: object) -> bool:
 
 
 def _note_task_notification(text: str, at: float | None, state: _ScanState) -> None:
-    """Log a background subagent's report as a hand-back from it: the agent's id and how it ended, never the summary or result."""
+    """Drop the background task a notification says has ended, and log a subagent's as a hand-back from it - never its summary or result."""
     if at is None or not text:
         return
 
     head = text[:_TASK_NOTIFICATION_HEAD_CHARS].split(_TASK_NOTIFICATION_END, 1)[0]
+    status = _TASK_STATUS.search(head)
+    task = _TASK_ID.search(head)
+    if task is not None and status is not None and status.group(1) in _TASK_OUTCOMES:
+        state.background_tasks.pop(task.group(1), None)
+
     agent = _TASK_AGENT_ID.search(head)
     if agent is None:
         return
 
-    status = _TASK_STATUS.search(head)
     outcome = status.group(1) if status is not None and status.group(1) in _TASK_OUTCOMES else ''
     _append_capped(state.messages, MessageEvent('received', agent.group(1), at, '', True, outcome), _MAX_MESSAGES)
 
@@ -3420,6 +3524,8 @@ def _note_assistant_entry(entry: dict, message: dict, state: _ScanState) -> None
     for block in content if isinstance(content, list) else ():
         if isinstance(block, _JSON_OBJECT) and block.get('type') == 'tool_use' and _text(block.get('name')) in _AGENT_TOOLS:
             _note_agent_call(block, state)
+        if isinstance(block, _JSON_OBJECT) and block.get('type') == 'tool_use' and _text(block.get('name')) in _TASK_TOOLS:
+            _note_task_call(block, at, state)
         if not isinstance(block, _JSON_OBJECT) or block.get('type') != 'tool_use' or block.get('name') != _SEND_MESSAGE_TOOL or at is None:
             continue
         tool_input = block.get('input')
@@ -3523,6 +3629,16 @@ def _reply_text(content: object, full: bool = False) -> str | None:
     text = '\n'.join(part.strip() for part in parts if part.strip())
 
     return _clip_unless(full, text, _REPLY_MAX_CHARS) if text else None
+
+
+def _session_links(content: object) -> tuple[str, ...]:
+    """The ids of the Claude Desktop sessions a reply's text blocks link to, each once, in order; nothing else of the text."""
+    links: dict[str, None] = {}
+    for block in content if isinstance(content, list) else ():
+        if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str):
+            links.update(dict.fromkeys(_SESSION_LINK.findall(block['text'])))
+
+    return tuple(links)[:_MAX_MENTIONS]
 
 
 def _clip_unless(full: bool, text: str, limit: int) -> str:

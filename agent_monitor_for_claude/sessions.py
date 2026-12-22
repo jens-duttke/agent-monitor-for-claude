@@ -75,8 +75,8 @@ def list_sessions(root: SessionRoot) -> list[dict[str, Any]]:
     """Return normalized session records from *root*'s on-disk registry.
 
     Each record has ``session_id``, ``pid``, ``cwd``, ``name``, ``kind``,
-    ``job_id``, ``remote_control``, ``messaging_socket``, ``former_names``,
-    ``started_at``, ``native_status_since``,
+    ``job_id``, ``remote_control``, ``host_session_id``,
+    ``messaging_socket``, ``former_names``, ``started_at``, ``native_status_since``,
     ``process_version``, ``origin``, and ``origin_label``.  Records that cannot
     be parsed are omitted.
 
@@ -212,6 +212,9 @@ def _normalize(data: Any) -> dict[str, Any] | None:
     # tie it back to a session.
     messaging_socket = data.get('messagingSocketPath')
     former_names = data.get('formerNames')
+    # Claude Desktop's own id of the session (``local_<uuid>``), the one a reply
+    # links another session by.
+    host_session_id = data.get('hostSessionId')
 
     return {
         'native_status': native_status if isinstance(native_status, str) else None,
@@ -227,6 +230,7 @@ def _normalize(data: Any) -> dict[str, Any] | None:
         'remote_control': isinstance(bridge_session_id, str) and bool(bridge_session_id),
         'messaging_socket': messaging_socket if isinstance(messaging_socket, str) and messaging_socket else None,
         'former_names': _former_names(former_names),
+        'host_session_id': host_session_id if isinstance(host_session_id, str) and host_session_id else None,
         'started_at': _parse_epoch_ms(data.get('startedAt')),
         # When the native status last changed - how long a session has been busy,
         # idle or waiting, which the transcript cannot tell for a long turn.

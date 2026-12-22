@@ -2095,6 +2095,14 @@ body.splitter-dragging {
         min-width: 0;
         overflow-wrap: anywhere;
     }
+
+    .background-times {
+        display: flex;
+        flex: none;
+        gap: 10px;
+        margin-left: auto;
+        color: var(--fg-faint);
+    }
 }
 
 /* --- What the session waits on, runs or last said (detail block) --- */

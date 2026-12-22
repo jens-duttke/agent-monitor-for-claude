@@ -61,7 +61,7 @@ All reads are local and read-only. The paths below are under `~/.claude/` (or `C
 
 | Source | What is used |
 | --- | --- |
-| `sessions/*.json` | Session id, process id, working directory, name, kind, status, start times, Claude Code version, whether Remote Control is on, a background agent's job id. The session's messaging address and former names are used only to match messages between sessions and are not shown. |
+| `sessions/*.json` | Session id, process id, working directory, name, kind, status, start times, Claude Code version, whether Remote Control is on, a background agent's job id. The session's messaging address and former names are used only to match messages between sessions and are not shown. Its Claude Desktop id is used only to find the sessions an answer links to. |
 | `projects/<project>/<session>.jsonl` (transcripts) | Control data: entry types, stop reasons, tool names, timestamps, model, token usage, permission mode, git branch. Plus the display texts listed below. |
 | `projects/<project>/<session>/subagents/` | Each subagent's type, task description, token usage and status. |
 | `cache/model-catalog/*.json` | Each model's id and context window size. |
@@ -81,6 +81,7 @@ The transcripts contain your conversations. The app shows these parts of them:
 - the session title (your own title, Claude Code's generated title, or the first prompt, cut to 80 characters)
 - what a session runs or waits on: a command, a file path, a question with its answers, or a plan
 - the beginning of its last answer
+- the sessions its last answer links to
 - its plan steps, subagent task descriptions, background-task labels and artifact titles
 - the first line of an API error, a refusal's category and explanation, a retried request's error summary, or a failed hook's error output
 - who sent messages to whom between sessions and subagents (not the message text)

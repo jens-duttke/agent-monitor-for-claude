@@ -491,7 +491,8 @@ function graphTextMeasurer(text) {
 }
 
 // The activity line: the call or question the session waits on, the call it
-// runs with a ticking duration, or the first line of its last reply.
+// runs or the command it left in the background with a ticking duration, or the
+// first line of its last reply.
 function itemActivityMarkup(activity, capturedAt) {
     if (!activity || !activity.text) {
         return '';
@@ -610,6 +611,7 @@ function itemMetaMarkup(session) {
     }
     parts.push(logic.loadMetaMarkup(sessionUsage(session), state.labels));
     parts.push(logic.lineageMetaMarkup(logic.lineageOf(state.desktopGroups.lineage, session.session_id), lineageSessionName, state.labels));
+    parts.push(logic.mentionMetaMarkup(session.mentions, mentionedSession, state.labels));
     if (state.listContext && session.context && session.context.ratio !== null) {
         parts.push('<span' + attr('class', 'meta-context' + (session.context_warn ? ' warn' : '')) + '>'
             + esc(fmt(state.labels.list_context, { percent: Math.round(session.context.ratio * 100) })) + '</span>');

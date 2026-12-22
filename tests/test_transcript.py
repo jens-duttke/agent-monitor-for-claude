@@ -1761,6 +1761,101 @@ class ScanMonitoringTest(unittest.TestCase):
         })
         self.assertEqual(state.pending_launches, {})
 
+    @staticmethod
+    def _task_call(tool_use_id: str, name: str, at: str, **tool_input: object) -> dict:
+        return _assistant([{'type': 'tool_use', 'id': tool_use_id, 'name': name, 'input': tool_input}], 'tool_use', at)
+
+    @staticmethod
+    def _task_result(tool_use_id: str, result: object, **fields: object) -> dict:
+        return {'type': 'user', 'timestamp': '2026-07-11T10:00:01Z', 'toolUseResult': result,
+                'message': {'content': [{'type': 'tool_result', 'tool_use_id': tool_use_id, 'content': 'x'}]}, **fields}
+
+    def _tasks_after(self, *entries: dict) -> dict:
+        state = _ScanState()
+        for entry in entries:
+            _absorb_line(json.dumps(entry, separators=(',', ':')).encode('utf-8'), state)
+        self.assertEqual(state.copy().background_tasks, state.background_tasks)
+
+        return state.background_tasks
+
+    def test_the_commands_left_running_are_kept_by_task_id(self) -> None:
+        started = _timestamp_epoch('2026-07-11T10:00:00Z')
+        at = '2026-07-11T10:00:00Z'
+        tasks = self._tasks_after(
+            self._task_call('t1', 'Bash', at, command='sleep 1', description='Wait for memory', run_in_background=True),
+            self._task_result('t1', {'stdout': '', 'backgroundTaskId': 'b1'}),
+            # Moved to the background by Claude Code, and named by its command for want of a description.
+            self._task_call('t2', 'PowerShell', at, command='\nnpm test\nexit'),
+            self._task_result('t2', {'backgroundTaskId': 'b2', 'timedOutAfterMs': 900000}),
+            self._task_call('t3', 'Monitor', at, command='x', description='Gates', timeout_ms=60000),
+            self._task_result('t3', {'taskId': 'b3', 'timeoutMs': 60000, 'persistent': False}),
+            self._task_call('t4', 'Monitor', at, command='x', description='Log', persistent=True),
+            self._task_result('t4', {'taskId': 'b4', 'timeoutMs': 60000, 'persistent': True}),
+            # In the foreground, failed, or without a usable id: no background task.
+            self._task_call('t5', 'Bash', at, command='ls'),
+            self._task_result('t5', {'stdout': 'b9'}),
+            self._task_call('t6', 'Bash', at, command='ls'),
+            self._task_result('t6', 'Error: denied'),
+            self._task_call('t7', 'Bash', at, command='ls'),
+            self._task_result('t7', {'backgroundTaskId': 7}),
+            # A subagent's own command is not the session's.
+            {**self._task_call('t8', 'Bash', at, command='ls'), 'isSidechain': True},
+            self._task_result('t8', {'backgroundTaskId': 'b8'}, isSidechain=True),
+        )
+
+        self.assertEqual(tasks, {
+            'b1': tmod.BackgroundTask('command', 'Wait for memory', started),
+            'b2': tmod.BackgroundTask('command', 'npm test', started),
+            'b3': tmod.BackgroundTask('monitor', 'Gates', started, started + 60),
+            'b4': tmod.BackgroundTask('monitor', 'Log', started),
+        })
+
+    def test_a_background_command_leaves_when_it_ends(self) -> None:
+        at = '2026-07-11T10:00:00Z'
+        launches = []
+        for name in ('done', 'queued', 'stopped', 'event', 'typed'):
+            launches += [self._task_call(name, 'Bash', at, description=name), self._task_result(name, {'backgroundTaskId': 'b' + name})]
+
+        def notification(task_id: str, status: str) -> str:
+            return f'<task-notification>\n<task-id>{task_id}</task-id>\n{status}<summary>s <status>completed</status></summary>\n</task-notification>'
+
+        origin = {'kind': 'task-notification'}
+        tasks = self._tasks_after(
+            *launches,
+            {'type': 'user', 'timestamp': at, 'origin': origin, 'message': {'content': notification('bdone', '<status>failed</status>')}},
+            {'type': 'attachment', 'timestamp': at, 'attachment': {
+                'type': 'queued_command', 'origin': origin, 'prompt': notification('bqueued', '<status>completed</status>')}},
+            self._task_call('s', 'TaskStop', at, task_id='bstopped'),
+            self._task_result('s', {'message': 'x', 'task_id': 'bstopped'}),
+            # A monitor's event carries no status of its own, and a prompt you typed ends nothing.
+            {'type': 'user', 'timestamp': at, 'origin': origin, 'message': {'content': notification('bevent', '')}},
+            {'type': 'user', 'timestamp': at, 'message': {'content': notification('btyped', '<status>completed</status>')}},
+        )
+
+        self.assertEqual(list(tasks), ['bevent', 'btyped'])
+
+    def test_a_monitor_that_ran_out_is_dropped_by_the_next_launch(self) -> None:
+        tasks = self._tasks_after(
+            self._task_call('t1', 'Monitor', '2026-07-11T10:00:00Z', description='old'),
+            self._task_result('t1', {'taskId': 'b1', 'timeoutMs': 60000}),
+            self._task_call('t2', 'Monitor', '2026-07-11T10:01:00Z', description='new'),
+            self._task_result('t2', {'taskId': 'b2', 'timeoutMs': 60000}),
+        )
+
+        self.assertEqual(list(tasks), ['b2'])
+
+    def test_the_sessions_the_last_reply_links_to(self) -> None:
+        def link(digit: str) -> str:
+            return f'local_{digit * 8}-aaaa-bbbb-cccc-{digit * 12}'
+
+        def reply(text: str) -> str:
+            return json.dumps(_assistant([{'type': 'text', 'text': text}], 'end_turn', '2026-07-11T10:00:00Z'))
+
+        # Past the display length of the reply, twice, and beside an id no link names.
+        text = 'x' * 2000 + f' [A](#{link("1")}) [B](#{link("2")}) [A](#{link("1")}) {link("3")} [C](#local_x)'
+        self.assertEqual(tmod._parse([reply(f'[D](#{link("4")})'), reply(text)]).mentions, (link('1'), link('2')))
+        self.assertEqual(tmod._parse([reply(text), reply('done')]).mentions, ())
+
     def test_an_agent_file_scan_says_when_it_started_what_it_called_and_changed(self) -> None:
         state = _ScanState(first_prompt='')
         lines = [

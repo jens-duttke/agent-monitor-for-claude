@@ -44,7 +44,7 @@ from .sessions import list_sessions
 from .settings import current_settings
 from .subagents import SubagentInfo, count_subagents
 from .transcript import (
-    AgentLaunch, MessageEvent, ToolCall, TranscriptState, edited_files, full_texts, head_cwd, hook_failures, media_image, media_index,
+    AgentLaunch, BackgroundTask, MessageEvent, ToolCall, TranscriptState, edited_files, full_texts, head_cwd, hook_failures, media_image, media_index,
     prune_scan_cache, session_steps, state_for,
 )
 from .usage_parts import UsageScan, session_usage
@@ -122,10 +122,11 @@ def _build_snapshot(graph: bool, keep: list[str]) -> dict[str, Any]:
     pairs = _collect_pairs(index, listed)
     probe_map = _probe_map(pairs)
     peers = _peer_index(pairs, probe_map)
+    desktop_ids = _desktop_index(pairs, probe_map)
 
     for root, record in _one_record_per_session(pairs, probe_map):
         try:
-            session = _build_session_record(root, record, probe_map, peers, index, graph)
+            session = _build_session_record(root, record, probe_map, peers, index, graph, desktop_ids)
         except Exception:
             # Last-resort per-record isolation: the individual readers already
             # degrade gracefully, but an unforeseen failure on one record must
@@ -146,7 +147,7 @@ def _build_snapshot(graph: bool, keep: list[str]) -> dict[str, Any]:
 
 def _build_session_record(
     root: SessionRoot, record: dict[str, Any], probe_map: dict[tuple[str, int], ProcessInfo], peers: dict[tuple[str, str], tuple[str, str]],
-    index: TranscriptIndex, graph: bool = False,
+    index: TranscriptIndex, graph: bool = False, desktop_ids: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, Any] | None:
     """Assemble one raw session record, or None when an ended session is dropped.
 
@@ -255,6 +256,8 @@ def _build_session_record(
         'current_tool': _tool_call_record(transcript_state.current_tool),
         'current_tool_age_seconds': _seconds_since(transcript_state.current_tool_at),
         'last_reply': transcript_state.last_reply,
+        'mentions': _mentioned_sessions(transcript_state.mentions, record, desktop_ids or {}),
+        'background_tasks': [_background_task_record(task) for task in transcript_state.background_tasks],
         'plan_items': [{'text': item.text, 'status': item.status} for item in transcript_state.plan_items],
         'lines_added': transcript_state.lines_added,
         'lines_removed': transcript_state.lines_removed,
@@ -397,6 +400,37 @@ def _launch_record(launch: AgentLaunch | None) -> dict[str, str]:
         return {'launch': '', 'effort': ''}
 
     return {'launch': launch.mode, 'effort': launch.effort}
+
+
+def _background_task_record(task: BackgroundTask) -> dict[str, Any]:
+    """One command the session left running; ``expires_in_seconds`` is None for one without a lifetime, and negative once it ran out."""
+    return {
+        'label': task.label, 'age_seconds': _seconds_since(task.started_at), 'expires_in_seconds': _seconds_until(task.expires_at),
+    }
+
+
+def _desktop_index(pairs: list[tuple[SessionRoot, dict[str, Any]]], probe_map: dict[tuple[str, int], ProcessInfo]) -> dict[tuple[str, str], str]:
+    """Map each session's Claude Desktop id, per origin, to its session id.
+
+    When several records carry one Desktop id, a live one wins over an ended
+    one, then the one started last.
+    """
+    def rank(pair: tuple[SessionRoot, dict[str, Any]]) -> tuple[bool, float]:
+        info = probe_map.get((pair[1]['origin'], pair[1]['pid']))
+        return bool(info and info.alive), pair[1]['started_at'] or 0
+
+    index: dict[tuple[str, str], str] = {}
+    for _, record in sorted(pairs, key=rank, reverse=True):
+        if record.get('host_session_id'):
+            index.setdefault((record['origin'], record['host_session_id']), record['session_id'])
+
+    return index
+
+
+def _mentioned_sessions(mentions: tuple[str, ...], record: dict[str, Any], desktop_ids: dict[tuple[str, str], str]) -> list[str]:
+    """The session ids of the Desktop sessions the last reply links to; one the registry does not know, or the session itself, is left out."""
+    known = (desktop_ids.get((record['origin'], mention)) for mention in mentions)
+    return [session_id for session_id in dict.fromkeys(known) if session_id and session_id != record['session_id']]
 
 
 def _child_record(child: ChildProcess) -> dict[str, Any]:

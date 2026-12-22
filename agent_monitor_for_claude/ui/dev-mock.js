@@ -91,7 +91,7 @@ function rawSession(overrides) {
         // only a panel with one session elsewhere shows the per-row badge.
         git_branch: 'main', effort: 'xhigh', speed: 'standard', context_tokens: 182000, context_window: 1000000,
         budget_used: null, budget_total: null, queued: 0, plan_step: null, plan_total: 0, hook_errors: [],
-        artifact_count: null, pr_links: [], files_edited: 3, compactions: 0,
+        artifact_count: null, pr_links: [], files_edited: 3, compactions: 0, background_tasks: [], mentions: [],
     }, overrides);
 }
 
@@ -495,8 +495,12 @@ window.__MOCK_SNAPSHOT__ = {
             session_id: 'c2j', short_name: 'cipher-vault-a5', pid: 29456, cwd: 'D:\\Projects\\cipher-vault',
             entrypoint: 'claude-vscode', host: 'VS Code',
             title: 'Sweep Argon2id memory-hardness parameters', permission_mode: 'acceptEdits',
-            last_entry_kind: 'tool_result', last_stop_reason: 'tool_use',
-            child_count: 1,
+            // Its turn is over; two commands it left running bring it back, and its answer links another session.
+            child_count: 2, mentions: ['n1g'],
+            background_tasks: [
+                { label: 'Sweep progress', age_seconds: 610, expires_in_seconds: 1190 },
+                { label: 'Wait for 16 GB of free memory, then run the 4 GiB sweep', age_seconds: 340, expires_in_seconds: null },
+            ],
             age_seconds: 27,
             ...priced('claude-fable-5', {
                 input_tokens: 17200, output_tokens: 3600, cache_read_input_tokens: 11500000,

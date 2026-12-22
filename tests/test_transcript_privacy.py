@@ -28,8 +28,9 @@ _SECRETS = ('SECRET_TEXT', 'SECRET_THINKING', 'SECRET_INPUT', 'SECRET_RESULT')
 
 # The fields that show conversation and tool text on purpose - the call the
 # session runs or waits on, its newest reply, the plan's steps, a failing hook's
-# error line, and whom it messaged.  Every other field must stay free of it.
-_DISPLAY_TEXT_FIELDS = ('current_tool', 'last_reply', 'plan_items', 'messages')
+# error line, whom it messaged, and the descriptions of the commands it left
+# running.  Every other field must stay free of it.
+_DISPLAY_TEXT_FIELDS = ('current_tool', 'last_reply', 'plan_items', 'messages', 'background_tasks')
 
 
 def _guarded(state: object) -> str:

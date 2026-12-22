@@ -19,7 +19,7 @@ from agent_monitor_for_claude.paths import SessionRoot, transcript_path, local_r
 from agent_monitor_for_claude.procinfo import ProcessInfo
 from agent_monitor_for_claude.settings import Settings
 from agent_monitor_for_claude.snapshot import build_snapshot, live_or_recent_ids, registry_fingerprint
-from agent_monitor_for_claude.transcript import MessageEvent
+from agent_monitor_for_claude.transcript import BackgroundTask, MessageEvent
 
 _END_TURN = json.dumps({
     'type': 'assistant',
@@ -1190,6 +1190,35 @@ class WorktreeSessionTest(_RegistryFixture):
             handle.write(_END_TURN + '\n')
 
         self.assertNotEqual(before, registry_fingerprint())
+
+
+class MentionTest(unittest.TestCase):
+    """A Desktop session linked in a reply is reported under its session id."""
+
+    def test_only_other_sessions_of_the_same_root_resolve(self) -> None:
+        def record(origin: str, session_id: str, host_session_id: str | None) -> dict:
+            return {'origin': origin, 'session_id': session_id, 'host_session_id': host_session_id, 'pid': 1, 'started_at': None}
+
+        records = [record('local', 'a', 'local_a'), record('local', 'b', 'local_b'), record('local', 'c', None), record('wsl:Ubuntu', 'd', 'local_d')]
+        index = snapshot_mod._desktop_index([(local_root(), item) for item in records], {})
+
+        self.assertEqual(snapshot_mod._mentioned_sessions(('local_b', 'local_a', 'local_d', 'local_gone', 'local_b'), records[0], index), ['b'])
+
+    def test_a_desktop_id_on_several_records_means_the_live_then_the_newest_one(self) -> None:
+        def pair(session_id: str, pid: int, started_at: float | None) -> tuple:
+            return local_root(), {'origin': 'local', 'session_id': session_id, 'host_session_id': 'local_x', 'pid': pid, 'started_at': started_at}
+
+        pairs = [pair('undated', 1, None), pair('live', 2, 10.0), pair('newest', 3, 30.0), pair('older', 4, 20.0)]
+        alive = {('local', 2): ProcessInfo(alive=True, tool_running=False)}
+
+        self.assertEqual(snapshot_mod._desktop_index(pairs, alive), {('local', 'local_x'): 'live'})
+        self.assertEqual(snapshot_mod._desktop_index(pairs, {}), {('local', 'local_x'): 'newest'})
+
+    def test_a_background_task_reports_its_age_and_lifetime(self) -> None:
+        with mock.patch.object(snapshot_mod.time, 'time', return_value=1000.0):
+            self.assertEqual(snapshot_mod._background_task_record(BackgroundTask('monitor', 'Gates', 900.0, 1060.0)),
+                             {'label': 'Gates', 'age_seconds': 100.0, 'expires_in_seconds': 60.0})
+            self.assertIsNone(snapshot_mod._background_task_record(BackgroundTask('command', 'x', 900.0))['expires_in_seconds'])
 
 
 class MessagePeerTest(unittest.TestCase):

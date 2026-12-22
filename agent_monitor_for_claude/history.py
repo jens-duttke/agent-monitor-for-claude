@@ -425,6 +425,9 @@ def _build_history_record(path: Path, before_chunk: Callable[[], None] | None = 
         'wakeup_in_seconds': None,
         'turn_end_signal': None,
         'turn_origin': None,
+        # So do the commands it left running and the sessions its last reply points to.
+        'background_tasks': [],
+        'mentions': [],
         'pending_tool': False,
         'last_tool_name': None,
         'permission_mode': None,

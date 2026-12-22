@@ -57,7 +57,7 @@ The first matching rule wins:
 
 Further rules:
 
-- If a turn has finished but a subagent, a workflow or a child process is still running, the session reads **Background**.
+- If a turn has finished but a subagent, a workflow or a child process is still running, the session reads **Background**. Its entry shows the description Claude gave the newest command it left running. Whether that command waits for something or is computing cannot be told.
 - A `/loop` waiting for its next run reads **Wakes in 4m**.
 - If the registry carries Claude Code's own status (`busy`, `idle`, `waiting`), it refines the result. It never overrides an interrupt, an error or a detected permission prompt.
 - In *Auto* mode, three refused tool calls in a row put Claude Code's classifier on hold; the session's mode is then marked as paused.

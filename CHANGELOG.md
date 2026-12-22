@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A session that finished its turn but left commands running now shows what they are: its list entry names the newest one and since when it runs, for example *Wait for 40 GB of free memory, then build*, and the details list them all, with the time left for a monitor.
+- When a session's last answer links to other Claude Desktop sessions, its list entry and details name them with their status, so you can see which session it may be waiting for. In the details, a click opens the linked session.
+
 ## [1.2.0] - 2026-11-29
 
 ### Added
